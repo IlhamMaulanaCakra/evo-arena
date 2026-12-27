@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23120b24'/%3E%3Cpolygon points='32,8 54,32 32,56 10,32' fill='none' stroke='%23ffd970' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%235ce1e6'/%3E%3C/svg%3E" />
+    <title>EvoArena: Kawah Ouroboros — 3D Dark Alchemy Bullet-Hell</title>
+  </head>
+  <body>
+    <div id="loading-screen">
+      <div class="load-box">
+        <div class="load-mark">◈</div>
+        <h2>EVOARENA: KAWAH OUROBOROS</h2>
+        <p id="loading-text">Memuat model 3D &amp; lingkaran alkimia...</p>
+        <div class="load-bar"><div id="loading-fill"></div></div>
+      </div>
+    </div>
+
+    <div id="app-shell">
+      <header id="topbar" class="topbar"></header>
+      <main class="workspace">
+        <section id="arena-stage" class="arena-stage">
+          <div id="stage-hud" class="stage-hud"></div>
+          <div id="overlay-layer" class="overlay-layer hidden"></div>
+        </section>
+        <aside id="grimoire-panel" class="grimoire-panel"></aside>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
