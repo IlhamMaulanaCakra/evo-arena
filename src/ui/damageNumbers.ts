@@ -1,7 +1,7 @@
 import type { SceneManager } from '../scene/sceneManager.ts';
-import type { DamagePopup } from '../types.ts';
+import type { DamagePopup, WorldHpBarView } from '../types.ts';
 
-/** High-FPS 2D canvas overlay projecting 3D hit coordinates into juicy floating damage numbers. */
+/** High-FPS 2D canvas overlay projecting 3D hit numbers, diegetic enemy HP bars, trait badges, and wind-up cues. */
 export class DamageNumbersOverlay {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -30,11 +30,71 @@ export class DamageNumbersOverlay {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  render(popups: readonly DamagePopup[], scene: SceneManager): void {
+  render(
+    popups: readonly DamagePopup[],
+    hpBars: readonly WorldHpBarView[],
+    scene: SceneManager
+  ): void {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
+
+    // 1) Diegetic world-space enemy HP bars, trait badges, lock chevron, & wind-up bars
+    if (hpBars.length > 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      for (const b of hpBars) {
+        const proj = scene.worldToScreen(b.x, b.y, b.z);
+        if (!proj.visible) continue;
+        const barW = b.isBonusAlpha ? 52 : b.isElite ? 46 : 38;
+        const barH = b.isElite || b.isBonusAlpha ? 6 : 5;
+        const x = proj.sx - barW / 2;
+        const y = proj.sy - 6;
+        const ratio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+
+        // Background track
+        ctx.fillStyle = 'rgba(10, 6, 18, 0.85)';
+        ctx.fillRect(x - 1, y - 1, barW + 2, barH + 2);
+
+        // Border highlight for Tandem / Locked / Elite
+        if (b.isTandem) {
+          ctx.strokeStyle = '#ffd166';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(x - 1.5, y - 1.5, barW + 3, barH + 3);
+        } else if (b.isLocked) {
+          ctx.strokeStyle = '#5ce1e6';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(x - 1.2, y - 1.2, barW + 2.4, barH + 2.4);
+        }
+
+        // Fill bar
+        ctx.fillStyle = b.isBonusAlpha
+          ? '#ffd166'
+          : b.isElite
+            ? '#ff9f1c'
+            : '#ff4d6d';
+        ctx.fillRect(x, y, barW * ratio, barH);
+
+        // Firing wind-up charge bar right underneath HP bar
+        if (b.windupProgress > 0) {
+          ctx.fillStyle = 'rgba(15, 10, 26, 0.8)';
+          ctx.fillRect(x, y + barH + 2, barW, 3);
+          ctx.fillStyle = b.windupProgress > 0.72 ? '#ffe066' : '#5ce1e6';
+          ctx.fillRect(x, y + barH + 2, barW * b.windupProgress, 3);
+        }
+
+        // Trait badge above HP bar
+        if (b.traits || b.isLocked) {
+          ctx.font = 'bold 11px system-ui, sans-serif';
+          const tag = b.isLocked ? `▾ ${b.traits}`.trim() : b.traits;
+          ctx.fillStyle = b.isLocked ? '#5ce1e6' : '#ffd166';
+          ctx.fillText(tag, proj.sx, y - 2);
+        }
+      }
+    }
+
+    // 2) Floating damage numbers / crits / jackpots
     if (popups.length === 0) return;
 
     ctx.textAlign = 'center';

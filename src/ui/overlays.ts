@@ -16,6 +16,7 @@ export interface OverlayActions {
   onReturnTitle: () => void;
   onContinueEndless: () => void;
   onExportJSON: () => void;
+  onToggleGrimoire: () => void;
 }
 
 export class OverlaysView {
@@ -30,6 +31,7 @@ export class OverlaysView {
     this.el.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest('button[data-ov]') as HTMLButtonElement | null;
       if (!btn) return;
+      btn.blur();
       const ov = btn.dataset.ov;
       if (ov === 'hero') this.actions.onSelectHero(btn.dataset.val as HeroId);
       else if (ov === 'diff') this.actions.onSelectDifficulty(btn.dataset.val as DifficultyId);
@@ -43,11 +45,11 @@ export class OverlaysView {
       else if (ov === 'title') this.actions.onReturnTitle();
       else if (ov === 'endless') this.actions.onContinueEndless();
       else if (ov === 'export') this.actions.onExportJSON();
+      else if (ov === 'grimoire') this.actions.onToggleGrimoire();
     });
   }
 
   render(snap: UISnapshot): void {
-    // Only re-render when phase or overlay-relevant state changes to avoid breaking click events
     const stateKey = [
       snap.phase,
       snap.hero,
@@ -74,20 +76,20 @@ export class OverlaysView {
     }
 
     if (snap.phase === 'title') {
+      // Cinematic split layout: floating header at top, open transparent window over 3D KayKit diorama, glass dock at bottom!
       this.el.className = 'overlay-layer title-mode';
       const partnerHero: HeroId = snap.hero === 'knight' ? 'witch' : 'knight';
       this.el.innerHTML = `
-        <div class="title-card">
+        <div class="title-top-hero">
           <div class="title-eyebrow">◈ ALKIMIA GELAP • 3D BULLET-HELL • ALGORITMA GENETIKA</div>
-          <h1 class="title-h1">EVOARENA<br/><span>KAWAH OUROBOROS</span></h1>
-          <p class="title-lore">
-            Di bawah reruntuhan Sanctum, <b>Kawah Ouroboros</b> terus menempa chimera terkutuk melalui
-            <b>Hukum Pertukaran Setara</b> dan menyerap gema tempur setiap monster yang gugur untuk berevolusi.
-            Segel Kawah dalam <b>6 Generasi</b> — bersama pahlawan yang tidak kau pilih sebagai <b>Rekan AI Adaptif</b>!
-          </p>
+          <h1 class="title-h1">EVOARENA <span>KAWAH OUROBOROS</span></h1>
+          <p class="title-subline">Pasukan monster berevolusi membaca kebiasaanmu dalam 6 Generasi — bersama Rekan AI Adaptif.</p>
+        </div>
 
-          <div class="picker-label">PILIH PAHLAWANMU (Yang Lain Menjadi Rekan AI Permanen)</div>
-          <div class="hero-grid">
+        <div class="title-spacer" aria-hidden="true"></div>
+
+        <div class="title-bottom-dock">
+          <div class="hero-grid compact">
             ${(['knight', 'witch'] as HeroId[])
               .map((h) => {
                 const m = HERO_META[h];
@@ -98,33 +100,29 @@ export class OverlaysView {
                     <span class="hb-hp">${'♥'.repeat(m.baseStats.maxHp)}</span>
                   </div>
                   <div class="hb-role">${m.role}</div>
-                  <div class="hb-detail">• ${m.weaponDesc}</div>
-                  <div class="hb-detail">• Fokus: ${m.focusDesc}</div>
-                  <div class="hb-detail">• Dash: ${m.dashDesc}</div>
+                  <div class="hb-detail">• ${m.weaponDesc} • ${m.focusDesc}</div>
                 </button>`;
               })
               .join('')}
           </div>
-          <div class="partner-note">✦ ${HERO_META[partnerHero].partnerTitle} — otomatis beradaptasi &amp; menandai <b>Tanda Tandem (100% Crit)</b>!</div>
+          <div class="partner-note">✦ ${HERO_META[partnerHero].partnerTitle} — otomatis melindungi &amp; menandai <b>Tanda Tandem (100% Crit)</b></div>
 
-          <div class="picker-label">TINGKAT KESULITAN</div>
-          <div class="diff-row">
-            ${(['normal', 'expert'] as DifficultyId[])
-              .map(
-                (d) => `<button data-ov="diff" data-val="${d}" class="diff-btn ${snap.difficulty === d ? 'selected' : ''}">
-                  <b>${DIFFICULTY_META[d].label}</b>
-                  <span>${DIFFICULTY_META[d].desc}</span>
-                </button>`
-              )
-              .join('')}
-          </div>
-
-          <div class="title-actions">
+          <div class="dock-action-row">
+            <div class="diff-pills">
+              ${(['normal', 'expert'] as DifficultyId[])
+                .map(
+                  (d) => `<button data-ov="diff" data-val="${d}" class="diff-pill ${snap.difficulty === d ? 'selected' : ''}" title="${DIFFICULTY_META[d].desc}">
+                    ${d === 'normal' ? 'Normal' : 'Ahli (Padat)'}
+                  </button>`
+                )
+                .join('')}
+            </div>
             <button data-ov="start" class="cta-btn">MASUK KE KAWAH</button>
           </div>
+
           <div class="ctrl-strip">
-            <span>WASD Gerak</span><span>Mouse Bidik / F Auto</span><span>Shift Fokus</span>
-            <span>Space Dash</span><span>C / Klik Kanan Segel</span><span>Q Sikap Rekan</span><span>P Jeda</span>
+            <span>WASD Gerak</span><span>E Auto-Bidik</span><span>F Auto-Tembak</span>
+            <span>Shift Fokus / Laser</span><span>Space Dash</span><span>C Segel</span><span>Q Rekan</span><span>Tab Kitab GA</span>
           </div>
         </div>
       `;
@@ -170,7 +168,7 @@ export class OverlaysView {
                 Taruh ${snap.shrineEssenceCost} Esensi
               </button>
               <button data-ov="shrine" data-val="heart" class="shrine-btn heart" ${snap.hp <= 1 ? 'disabled' : ''}>
-                Korbangkan 1 Hati (Hadiah Mitos!)
+                Korbangkan 1 Hati (Mitos!)
               </button>
             </div>
           </div>`;
@@ -179,11 +177,15 @@ export class OverlaysView {
       this.el.innerHTML = `
         <div class="modal-card wide">
           <div class="modal-eyebrow">TRANSMUTASI SELESAI • GENERASI ${snap.generation} → ${nextGen}${nextIsBoss ? ' (BOSS!)' : ''}</div>
-          <h2 class="modal-title">${nextIsBoss ? 'MAGNUM OPUS BANGKIT!' : 'PILIH KARTU TRANSMUTASI'}</h2>
+          <div class="modal-head-row">
+            <h2 class="modal-title">${nextIsBoss ? 'MAGNUM OPUS BANGKIT!' : 'PILIH KARTU TRANSMUTASI'}</h2>
+            <button data-ov="grimoire" class="ghost-btn small">◈ Buka Kitab GA</button>
+          </div>
 
           ${latest ? `<div class="evo-summary-row">
             <div class="elites-wrap">${elitesHtml}</div>
-            <div class="evo-insight">${latest.counterInsights[0] ?? ''}</div>
+            <div class="evo-insight">${latest.counterInsights.slice(0, 2).join(' • ')}</div>
+            <div class="evo-comp-note">✦ ${latest.companionAdaptationNote}</div>
           </div>` : ''}
 
           <div class="cards-grid">
@@ -220,7 +222,7 @@ export class OverlaysView {
       this.el.className = 'overlay-layer modal-mode';
       this.el.innerHTML = `
         <div class="modal-card wide">
-          <div class="modal-eyebrow">MAGNUM OPUS TUMBANG • +1 HATI & PILAR DIPULIHKAN</div>
+          <div class="modal-eyebrow">MAGNUM OPUS TUMBANG • +1 HATI &amp; PILAR DIPULIHKAN</div>
           <h2 class="modal-title">PILIH 1 RELIK ALKIMIA</h2>
           <div class="cards-grid">
             ${snap.bossRelicChoices
@@ -245,9 +247,10 @@ export class OverlaysView {
         <div class="modal-card narrow">
           <div class="modal-eyebrow">SANCTUM DIJEDA</div>
           <h2 class="modal-title">JEDA PERTARUNGAN</h2>
-          <p class="pause-tip">Tip: Kamu bisa klik monster langsung di Kitab Evolusi kanan untuk memeriksa DNA &amp; silsilah induknya.</p>
+          <p class="pause-tip">Buka <b>Kitab Evolusi</b> untuk melihat kurva fitness, silsilah DNA musuh, atau ubah volatilitas mutasi langsung.</p>
           <div class="stack-btns">
             <button data-ov="resume" class="cta-btn">LANJUTKAN</button>
+            <button data-ov="grimoire" class="ghost-btn">◈ Buka / Tutup Kitab GA</button>
             <button data-ov="title" class="ghost-btn">Kembali ke Menu Utama</button>
           </div>
         </div>

@@ -11,6 +11,8 @@ interface ModelTemplate {
   offsetY: number;
 }
 
+export type AnimKind = 'idle' | 'move' | 'attack' | 'dash' | 'spawn' | 'hit' | 'death';
+
 export interface AnimatedModelInstance {
   root: THREE.Group;
   model: THREE.Object3D;
@@ -19,7 +21,7 @@ export interface AnimatedModelInstance {
   currentClip: string | null;
   isProcedural: boolean;
   tintedMaterials: THREE.MeshStandardMaterial[];
-  play: (kind: 'idle' | 'move' | 'attack' | 'dash' | 'death', fadeSec?: number) => void;
+  play: (kind: AnimKind, fadeSec?: number) => void;
   setEmissive: (hex: number, intensity: number) => void;
   flashWhite: (amount: number) => void;
   update: (dt: number, timeSec: number, moving: boolean) => void;
@@ -28,22 +30,57 @@ export interface AnimatedModelInstance {
 
 const MODEL_SPECS: Record<
   ModelKey,
-  { url: string; targetHeight: number; maxWidth: number; tintable: boolean }
+  { url: string; targetHeight: number; maxWidth: number; tintable: boolean; rawOnly?: boolean }
 > = {
-  knight: { url: '/models/knight.glb', targetHeight: 2.15, maxWidth: 1.8, tintable: true },
-  witch: { url: '/models/witch.glb', targetHeight: 2.1, maxWidth: 1.8, tintable: true },
-  basilisk: { url: '/models/basilisk.glb', targetHeight: 1.9, maxWidth: 2.0, tintable: true },
-  spider: { url: '/models/spider.glb', targetHeight: 1.15, maxWidth: 2.1, tintable: true },
-  wasp: { url: '/models/wasp.glb', targetHeight: 1.65, maxWidth: 1.9, tintable: true },
-  wolf: { url: '/models/wolf.glb', targetHeight: 1.6, maxWidth: 2.2, tintable: true },
-  boss_chimera: { url: '/models/boss_chimera.glb', targetHeight: 4.1, maxWidth: 4.5, tintable: true },
-  boss_behemoth: { url: '/models/boss_behemoth.glb', targetHeight: 4.7, maxWidth: 5.2, tintable: true },
-  column: { url: '/models/column.glb', targetHeight: 4.6, maxWidth: 2.0, tintable: false },
-  column_broken: { url: '/models/column_broken.glb', targetHeight: 1.9, maxWidth: 2.0, tintable: false },
-  candelabrum: { url: '/models/candelabrum.glb', targetHeight: 2.8, maxWidth: 1.5, tintable: false },
-  book: { url: '/models/book.glb', targetHeight: 0.75, maxWidth: 1.5, tintable: false },
+  knight: { url: '/models/knight.glb', targetHeight: 2.25, maxWidth: 2.0, tintable: true },
+  witch: { url: '/models/witch.glb', targetHeight: 2.2, maxWidth: 2.0, tintable: true },
+  basilisk: { url: '/models/basilisk.glb', targetHeight: 2.05, maxWidth: 1.9, tintable: true },
+  spider: { url: '/models/spider.glb', targetHeight: 2.15, maxWidth: 2.0, tintable: true },
+  wasp: { url: '/models/wasp.glb', targetHeight: 1.92, maxWidth: 1.85, tintable: true },
+  wolf: { url: '/models/wolf.glb', targetHeight: 2.25, maxWidth: 2.1, tintable: true },
+  boss_chimera: { url: '/models/boss_chimera.glb', targetHeight: 4.15, maxWidth: 4.0, tintable: true },
+  boss_behemoth: { url: '/models/boss_behemoth.glb', targetHeight: 4.5, maxWidth: 4.4, tintable: true },
+  column: { url: '/models/column.glb', targetHeight: 4.6, maxWidth: 2.2, tintable: false },
+  column_broken: { url: '/models/column_broken.glb', targetHeight: 1.25, maxWidth: 2.25, tintable: false },
+  candelabrum: { url: '/models/candelabrum.glb', targetHeight: 2.45, maxWidth: 1.3, tintable: false },
+  book: { url: '/models/book.glb', targetHeight: 1.15, maxWidth: 1.1, tintable: false },
   chest_gold: { url: '/models/chest_gold.glb', targetHeight: 1.25, maxWidth: 1.5, tintable: true },
+  wall_arched: { url: '/models/wall_arched.glb', targetHeight: 6.2, maxWidth: 7.0, tintable: false },
+  banner_red: { url: '/models/banner_red.glb', targetHeight: 3.4, maxWidth: 2.0, tintable: false },
+  weapon_crossbow: { url: '/models/weapon_crossbow.glb', targetHeight: 1, maxWidth: 1, tintable: false, rawOnly: true },
+  weapon_staff: { url: '/models/weapon_staff.glb', targetHeight: 1, maxWidth: 1, tintable: false, rawOnly: true },
+  weapon_blade: { url: '/models/weapon_blade.glb', targetHeight: 1, maxWidth: 1, tintable: false, rawOnly: true },
+  weapon_axe: { url: '/models/weapon_axe.glb', targetHeight: 1, maxWidth: 1, tintable: false, rawOnly: true },
+  weapon_shield: { url: '/models/weapon_shield.glb', targetHeight: 1, maxWidth: 1, tintable: false, rawOnly: true },
 };
+
+const HIDE_NODES_BY_KEY: Partial<Record<ModelKey, string[]>> = {
+  knight: ['2H_Sword', '1H_Sword_Offhand', 'Rectangle_Shield', 'Round_Shield', 'Spike_Shield'],
+  witch: ['1H_Wand', 'Spellbook'],
+  boss_behemoth: ['1H_Axe', '1H_Axe_Offhand', 'Barbarian_Round_Shield'],
+};
+
+const WEAPON_ATTACHMENTS: Partial<Record<ModelKey, { right?: ModelKey; left?: ModelKey }>> = {
+  basilisk: { right: 'weapon_crossbow' },
+  spider: { right: 'weapon_staff' },
+  boss_chimera: { right: 'weapon_staff' },
+  wasp: { right: 'weapon_blade' },
+  wolf: { right: 'weapon_axe', left: 'weapon_shield' },
+};
+
+function findNodeFuzzy(root: THREE.Object3D, candidates: string[]): THREE.Object3D | null {
+  const lowerSet = new Set(candidates.map((c) => c.toLowerCase()));
+  let found: THREE.Object3D | null = null;
+  root.traverse((obj) => {
+    if (found) return;
+    const nm = (obj.name || '').toLowerCase();
+    const norm = nm.replace(/[._]/g, '');
+    if (lowerSet.has(nm) || candidates.some((c) => norm === c.toLowerCase().replace(/[._]/g, ''))) {
+      found = obj;
+    }
+  });
+  return found;
+}
 
 function createFallbackMesh(key: ModelKey): THREE.Group {
   const g = new THREE.Group();
@@ -92,6 +129,33 @@ export class AssetLibrary {
           const gltf = await this.gltfLoader.loadAsync(spec.url);
           const scene = gltf.scene;
           scene.updateMatrixWorld(true);
+
+          if (spec.rawOnly) {
+            scene.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                const mesh = obj as THREE.Mesh;
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+              }
+            });
+            this.templates.set(key, {
+              scene,
+              animations: [],
+              baseScale: 1,
+              offsetY: 0,
+            });
+            return;
+          }
+
+          // Hide duplicate unequipped weapons BEFORE computing bounding box for accurate height!
+          const hideList = HIDE_NODES_BY_KEY[key];
+          if (hideList) {
+            for (const nm of hideList) {
+              const target = findNodeFuzzy(scene, [nm]);
+              if (target) target.visible = false;
+            }
+          }
+
           const box = new THREE.Box3().setFromObject(scene);
           const size = new THREE.Vector3();
           const center = new THREE.Vector3();
@@ -146,12 +210,11 @@ export class AssetLibrary {
     const tpl = this.templates.get(key);
     const root = new THREE.Group();
     const scale = options?.scale ?? 1.0;
-    const hoverOffset = options?.hoverOffset ?? (key === 'wasp' ? 0.65 : key === 'witch' ? 0.25 : 0);
+    const hoverOffset = options?.hoverOffset ?? (key === 'boss_chimera' ? 0.25 : 0);
 
     let model: THREE.Object3D;
     let animations: THREE.AnimationClip[] = [];
     if (tpl) {
-      // MUST use SkeletonUtils.clone for independent SkinnedMesh animation rigs.
       model = cloneSkinned(tpl.scene);
       model.scale.setScalar(tpl.baseScale * scale);
       model.position.y = tpl.offsetY * scale + hoverOffset;
@@ -161,28 +224,64 @@ export class AssetLibrary {
       model.scale.setScalar(scale);
       model.position.y = hoverOffset;
     }
-    if (key === 'witch') {
-      // Lower arms out of bind T-pose into a floating arcane casting stance.
-      const uaL = model.getObjectByName('UpperArm.L');
-      const uaR = model.getObjectByName('UpperArm.R');
-      const laL = model.getObjectByName('LowerArm.L');
-      const laR = model.getObjectByName('LowerArm.R');
-      if (uaL) {
-        uaL.rotation.z = -1.05;
-        uaL.rotation.x = 0.25;
-      }
-      if (uaR) {
-        uaR.rotation.z = 1.05;
-        uaR.rotation.x = 0.25;
-      }
-      if (laL) {
-        laL.rotation.x = -0.55;
-      }
-      if (laR) {
-        laR.rotation.x = -0.55;
+
+    // Re-apply node visibility on cloned skeleton rigs
+    const hideList = HIDE_NODES_BY_KEY[key];
+    if (hideList) {
+      for (const nm of hideList) {
+        const target = findNodeFuzzy(model, [nm]);
+        if (target) target.visible = false;
       }
     }
+
+    // Attach matching KayKit skeleton weapons directly into bone handslots (shares rig unit scale!)
+    const attach = WEAPON_ATTACHMENTS[key];
+    if (attach) {
+      if (attach.right) {
+        const slotR = findNodeFuzzy(model, ['handslot.r', 'handslotr', 'handslot_r']);
+        const wTpl = this.templates.get(attach.right);
+        if (slotR && wTpl) {
+          const w = wTpl.scene.clone(true);
+          slotR.add(w);
+        }
+      }
+      if (attach.left) {
+        const slotL = findNodeFuzzy(model, ['handslot.l', 'handslotl', 'handslot_l']);
+        const sTpl = this.templates.get(attach.left);
+        if (slotL && sTpl) {
+          const s = sTpl.scene.clone(true);
+          slotL.add(s);
+        }
+      }
+    }
+
     root.add(model);
+
+    // Optional Boss Ouroboros Arcane Halo rings floating behind shoulders
+    let bossHaloGroup: THREE.Group | null = null;
+    if (key === 'boss_chimera' || key === 'boss_behemoth') {
+      bossHaloGroup = new THREE.Group();
+      const ringColor = key === 'boss_chimera' ? 0xd04bff : 0xffaa22;
+      const outerHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(1.55 * scale, 0.065 * scale, 8, 32),
+        new THREE.MeshBasicMaterial({
+          color: ringColor,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      const innerHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(1.15 * scale, 0.045 * scale, 6, 6),
+        new THREE.MeshBasicMaterial({
+          color: 0xffd970,
+          transparent: true,
+          opacity: 0.9,
+        })
+      );
+      bossHaloGroup.add(outerHalo, innerHalo);
+      bossHaloGroup.position.set(0, 2.85 * scale, -0.65 * scale);
+      root.add(bossHaloGroup);
+    }
 
     const tintedMaterials: THREE.MeshStandardMaterial[] = [];
     const baseEmissives = new Map<THREE.MeshStandardMaterial, { color: THREE.Color; intensity: number }>();
@@ -192,30 +291,29 @@ export class AssetLibrary {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map((m) => {
-            const cloned = m.clone();
-            if (cloned instanceof THREE.MeshStandardMaterial) {
-              cloned.roughness = Math.min(0.85, cloned.roughness);
-              tintedMaterials.push(cloned);
-              baseEmissives.set(cloned, {
-                color: cloned.emissive.clone(),
-                intensity: cloned.emissiveIntensity,
-              });
-            }
-            return cloned;
-          });
-        } else if (mesh.material) {
-          const cloned = mesh.material.clone();
+        const cloneMat = (m: THREE.Material): THREE.Material => {
+          const cloned = m.clone();
           if (cloned instanceof THREE.MeshStandardMaterial) {
-            cloned.roughness = Math.min(0.85, cloned.roughness);
+            cloned.roughness = Math.min(0.82, cloned.roughness);
+            if (key === 'boss_behemoth') {
+              // Darken corrupted Barbarian into an obsidian-crimson Titan Ouroboros warlord
+              cloned.color.multiplyScalar(0.58);
+              cloned.color.lerp(new THREE.Color(0x52182b), 0.35);
+            } else if (key === 'boss_chimera') {
+              cloned.color.lerp(new THREE.Color(0x2a0f44), 0.25);
+            }
             tintedMaterials.push(cloned);
             baseEmissives.set(cloned, {
               color: cloned.emissive.clone(),
               intensity: cloned.emissiveIntensity,
             });
           }
-          mesh.material = cloned;
+          return cloned;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(cloneMat);
+        } else if (mesh.material) {
+          mesh.material = cloneMat(mesh.material);
         }
       }
     });
@@ -232,20 +330,56 @@ export class AssetLibrary {
         return undefined;
       };
 
-      const mapped: Record<string, THREE.AnimationClip | undefined> = {
-        idle: findClip([/idle/i, /flying/i, /walk/i]),
-        move: findClip([/run/i, /gallop/i, /flying/i, /walk/i, /jump/i]),
-        attack: findClip([/attack/i, /punch/i, /headbutt/i, /jump/i]),
-        dash: findClip([/roll/i, /jump/i, /gallop/i, /run/i]),
-        death: findClip([/death/i]),
+      let attackPatterns: RegExp[] = [/attack/i];
+      let attackTimeScale = 1.45;
+      if (key === 'knight') {
+        attackPatterns = [/^1H_Melee_Attack_Slice_Horizontal$/i, /^1H_Melee_Attack_Chop$/i];
+        attackTimeScale = 1.75;
+      } else if (key === 'witch' || key === 'spider' || key === 'boss_chimera') {
+        attackPatterns = [/^Spellcast_Shoot$/i, /^Spellcast_Long$/i, /^Spellcasting$/i];
+        attackTimeScale = 1.65;
+      } else if (key === 'basilisk') {
+        attackPatterns = [/^1H_Ranged_Shoot$/i];
+        attackTimeScale = 1.4;
+      } else if (key === 'wasp') {
+        attackPatterns = [/^1H_Melee_Attack_Chop$/i];
+        attackTimeScale = 1.5;
+      } else if (key === 'wolf') {
+        attackPatterns = [/^1H_Melee_Attack_Jump_Chop$/i, /^1H_Melee_Attack_Chop$/i];
+        attackTimeScale = 1.35;
+      } else if (key === 'boss_behemoth') {
+        attackPatterns = [/^2H_Melee_Attack_Spin$/i, /^2H_Melee_Attack_Chop$/i];
+        attackTimeScale = 1.25;
+      }
+
+      const mapped: Record<AnimKind, THREE.AnimationClip | undefined> = {
+        idle: findClip([/^Idle$/i, /idle/i]),
+        move: findClip([/^Running_A$/i, /running/i, /walk/i]),
+        attack: findClip(attackPatterns),
+        dash: findClip([/^Dodge_Forward$/i, /dodge/i, /^Running_A$/i]),
+        spawn: findClip([/^Spawn_Ground_Skeletons$/i, /spawn/i]),
+        hit: findClip([/^Hit_A$/i, /hit/i]),
+        death: findClip([/^Death_A$/i, /death/i]),
       };
 
       for (const [k, clip] of Object.entries(mapped)) {
         if (!clip) continue;
         const action = mixer.clipAction(clip);
-        if (k === 'attack' || k === 'dash' || k === 'death') {
+        if (k === 'attack') {
           action.setLoop(THREE.LoopOnce, 1);
-          action.clampWhenFinished = k === 'death';
+          action.timeScale = attackTimeScale;
+        } else if (k === 'dash') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.timeScale = 1.5;
+        } else if (k === 'spawn') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.timeScale = 1.25;
+        } else if (k === 'hit') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.timeScale = 1.6;
+        } else if (k === 'death') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = true;
         }
         clips[k] = action;
       }
@@ -268,7 +402,7 @@ export class AssetLibrary {
       applyEmissive(options.emissiveHex, options.emissiveIntensity);
     }
 
-    const play = (kind: 'idle' | 'move' | 'attack' | 'dash' | 'death', fadeSec = 0.14): void => {
+    const play = (kind: AnimKind, fadeSec = 0.14): void => {
       if (!mixer || !clips[kind]) return;
       if (currentClip === kind && (kind === 'idle' || kind === 'move')) return;
       const next = clips[kind];
@@ -286,6 +420,7 @@ export class AssetLibrary {
     const baseY = model.position.y;
     const phaseOffset = Math.random() * Math.PI * 2;
     let flashTimer = 0;
+    let flashCooldown = 0;
 
     return {
       root,
@@ -298,28 +433,33 @@ export class AssetLibrary {
       play,
       setEmissive: applyEmissive,
       flashWhite: (amount: number) => {
-        flashTimer = Math.max(flashTimer, amount);
+        if (flashCooldown > 0) return;
+        flashTimer = Math.min(0.065, Math.max(flashTimer, amount));
+        flashCooldown = key.startsWith('boss') ? 0.22 : 0.12;
         for (const mat of tintedMaterials) {
-          mat.emissive.setHex(0xffffff);
-          mat.emissiveIntensity = 1.6;
+          mat.emissive.setHex(0xffe0e6);
+          mat.emissiveIntensity = key.startsWith('boss') ? 0.38 : 0.52;
         }
       },
       update: (dt: number, timeSec: number, moving: boolean) => {
+        if (flashCooldown > 0) flashCooldown -= dt;
         if (mixer) {
           mixer.update(dt);
-          if (currentClip === 'attack' || currentClip === 'dash') {
+          if (currentClip === 'attack' || currentClip === 'dash' || currentClip === 'spawn' || currentClip === 'hit') {
             const act = clips[currentClip];
             if (act && !act.isRunning()) {
               play(moving ? 'move' : 'idle', 0.12);
             }
           }
         }
-        // Subtle levitation for zero-clip witch & wing-bob for wasp
-        if (isProcedural || key === 'wasp') {
-          const amp = key === 'witch' ? 0.14 : key === 'wasp' ? 0.22 : 0.0;
-          if (amp > 0) {
-            model.position.y = baseY + Math.sin(timeSec * 4.2 + phaseOffset) * amp;
-          }
+        // Subtle levitation ONLY for Arch-Lich Boss
+        if (key === 'boss_chimera') {
+          model.position.y = baseY + Math.sin(timeSec * 3.1 + phaseOffset) * 0.14;
+        }
+        if (bossHaloGroup) {
+          bossHaloGroup.children[0].rotation.z = timeSec * 0.7;
+          bossHaloGroup.children[1].rotation.z = -timeSec * 1.4;
+          bossHaloGroup.children[1].rotation.x = Math.sin(timeSec * 1.2) * 0.3;
         }
         if (flashTimer > 0) {
           flashTimer -= dt;
@@ -348,6 +488,14 @@ export class AssetLibrary {
         }
         for (const mat of tintedMaterials) {
           mat.dispose();
+        }
+        if (bossHaloGroup) {
+          bossHaloGroup.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh) {
+              (o as THREE.Mesh).geometry.dispose();
+              ((o as THREE.Mesh).material as THREE.Material).dispose();
+            }
+          });
         }
       },
     };

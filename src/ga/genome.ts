@@ -370,7 +370,7 @@ export function synthesizeBossGenome(
   else if (raw.moveSpeed > 0.58) traitTitle = 'Pemburu';
 
   const roman = tier === 1 ? 'I' : generation === 6 ? 'II' : `${Math.floor(generation / 3)}`;
-  const creatureName = tier === 1 ? 'Chimera' : 'Behemoth Ouroboros';
+  const creatureName = tier === 1 ? 'Arch-Lich Kawah' : 'Titan Ouroboros';
   const macroTitle = `MAGNUM OPUS ${roman}: ${creatureName} ${traitTitle}`;
 
   return {

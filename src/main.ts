@@ -18,8 +18,8 @@ function downloadFile(filename: string, content: string, mime: string): void {
 }
 
 async function bootstrap(): Promise<void> {
+  const appShellEl = document.getElementById('app-shell')!;
   const stageEl = document.getElementById('arena-stage')!;
-  const topbarEl = document.getElementById('topbar')!;
   const stageHudEl = document.getElementById('stage-hud')!;
   const overlayEl = document.getElementById('overlay-layer')!;
   const grimoireEl = document.getElementById('grimoire-panel')!;
@@ -31,14 +31,21 @@ async function bootstrap(): Promise<void> {
 
   let game!: EvoArenaGame;
 
-  const hud = new HudView(topbarEl, stageHudEl, {
+  const isGrimoireOpen = () => !grimoireEl.classList.contains('collapsed');
+  const setGrimoireOpen = (open: boolean) => {
+    grimoireEl.classList.toggle('collapsed', !open);
+    appShellEl.classList.toggle('grimoire-open', open);
+    hud.setGrimoireOpen(open);
+  };
+  const toggleGrimoire = () => setGrimoireOpen(!isGrimoireOpen());
+
+  const hud = new HudView(stageHudEl, {
+    onToggleAutoAim: () => game.toggleAutoAim(),
     onToggleAutoFire: () => game.toggleAutoFire(),
     onToggleMute: () => game.toggleMute(),
     onToggleBgm: () => game.toggleBgm(),
     onTogglePause: () => game.togglePause(),
-    onToggleGrimoire: () => {
-      grimoireEl.classList.toggle('collapsed');
-    },
+    onToggleGrimoire: toggleGrimoire,
     onCycleStance: () => game.cycleCompanionStance(),
   });
 
@@ -49,22 +56,33 @@ async function bootstrap(): Promise<void> {
       downloadFile('evoarena-telemetri.json', game.exportTelemetryJSON(), 'application/json'),
     onExportCSV: () =>
       downloadFile('evoarena-telemetri.csv', game.exportTelemetryCSV(), 'text/csv'),
+    onClose: () => setGrimoireOpen(false),
   });
 
   const overlays = new OverlaysView(overlayEl, {
     onSelectHero: (h) => game.selectHero(h),
     onSelectDifficulty: (d) => game.selectDifficulty(d),
-    onStartRun: () => game.startNewRun(),
+    onStartRun: () => {
+      setGrimoireOpen(false);
+      game.startNewRun();
+    },
     onPickCard: (id) => game.pickWaveCard(id),
     onRerollCards: () => game.rerollWaveCards(),
     onGambleShrine: (bet) => game.gambleShrine(bet),
-    onLaunchNextWave: () => game.launchNextWave(),
+    onLaunchNextWave: () => {
+      setGrimoireOpen(false);
+      game.launchNextWave();
+    },
     onPickRelic: (id) => game.pickBossRelic(id),
     onResume: () => game.togglePause(),
-    onReturnTitle: () => game.returnToTitle(),
+    onReturnTitle: () => {
+      setGrimoireOpen(false);
+      game.returnToTitle();
+    },
     onContinueEndless: () => game.continueEndless(),
     onExportJSON: () =>
       downloadFile('evoarena-telemetri.json', game.exportTelemetryJSON(), 'application/json'),
+    onToggleGrimoire: toggleGrimoire,
   });
 
   game = new EvoArenaGame(stageEl, (snap) => {
@@ -73,16 +91,21 @@ async function bootstrap(): Promise<void> {
     overlays.render(snap);
   });
 
+  game.setGrimoireHooks({
+    onToggle: toggleGrimoire,
+    isOpen: isGrimoireOpen,
+    onClose: () => setGrimoireOpen(false),
+  });
+
   stageEl.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).tagName === 'CANVAS') {
       game.pickEnemyOnCanvas(e.clientX, e.clientY);
     }
   });
 
-  // Render floating damage numbers cleanly at display refresh rate
-  const renderDamageLoop = () => {
-    damageOverlay.render(game.popups, game.sceneManager);
-    requestAnimationFrame(renderDamageLoop);
+  const renderOverlayLoop = () => {
+    damageOverlay.render(game.popups, game.worldHpBars, game.sceneManager);
+    requestAnimationFrame(renderOverlayLoop);
   };
 
   await game.init((loaded, total, key) => {
@@ -91,7 +114,7 @@ async function bootstrap(): Promise<void> {
     loadText.textContent = `Memuat model 3D (${loaded}/${total}): ${key}.glb`;
   });
 
-  renderDamageLoop();
+  renderOverlayLoop();
   loadScreen.classList.add('done');
   window.setTimeout(() => loadScreen.remove(), 420);
 }

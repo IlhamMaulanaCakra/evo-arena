@@ -18,21 +18,21 @@ function buildSanctumFloorTextures(): { map: THREE.CanvasTexture; emissiveMap: T
   const cx = size / 2;
   const cy = size / 2;
 
-  // Base weathered dark obsidian stone
-  const rad = ctx.createRadialGradient(cx, cy, 30, cx, cy, size * 0.5);
-  rad.addColorStop(0, '#231b35');
-  rad.addColorStop(0.55, '#191326');
-  rad.addColorStop(0.88, '#130e1e');
-  rad.addColorStop(1, '#0b0813');
+  // Deep obsidian dark-alchemy floor so dual-layer neon danmaku pops vividly
+  const rad = ctx.createRadialGradient(cx, cy, 20, cx, cy, size * 0.5);
+  rad.addColorStop(0, '#1c152e');
+  rad.addColorStop(0.55, '#130e21');
+  rad.addColorStop(0.88, '#0e0a19');
+  rad.addColorStop(1, '#08060f');
   ctx.fillStyle = rad;
   ctx.fillRect(0, 0, size, size);
 
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
 
-  // Subtle radial stone cracks & block seams
-  ctx.strokeStyle = 'rgba(10, 7, 16, 0.72)';
-  ctx.lineWidth = 3;
+  // Subtle carved stone bevel seams
+  ctx.strokeStyle = 'rgba(5, 3, 10, 0.85)';
+  ctx.lineWidth = 4;
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     ctx.beginPath();
@@ -45,17 +45,24 @@ function buildSanctumFloorTextures(): { map: THREE.CanvasTexture; emissiveMap: T
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
   }
+  ctx.strokeStyle = 'rgba(130, 105, 175, 0.1)';
+  ctx.lineWidth = 1.5;
+  for (const r of [144, 264, 384]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
-  // Noise speckles for stone grain
-  for (let i = 0; i < 2400; i++) {
+  // Fine mineral speckles
+  for (let i = 0; i < 2800; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const s = 1 + Math.random() * 2.5;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,245,220,0.03)' : 'rgba(0,0,0,0.08)';
+    const s = 1 + Math.random() * 2.2;
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,245,220,0.032)' : 'rgba(0,0,0,0.12)';
     ctx.fillRect(x, y, s, s);
   }
 
-  // Glowing Ouroboros transmutation rings (both diffuse & emissive)
+  // Glowing Ouroboros transmutation rings
   const drawRing = (
     target: CanvasRenderingContext2D,
     r: number,
@@ -73,16 +80,16 @@ function buildSanctumFloorTextures(): { map: THREE.CanvasTexture; emissiveMap: T
     target.restore();
   };
 
-  drawRing(ctx, 448, '#b88d32', 6);
-  drawRing(ectx, 448, '#8a621c', 5);
-  drawRing(ctx, 410, '#6a3fa0', 3, [14, 10]);
-  drawRing(ectx, 410, '#7834cc', 3, [14, 10]);
-  drawRing(ctx, 290, '#c49b3b', 4);
-  drawRing(ectx, 290, '#b27f24', 4);
-  drawRing(ctx, 165, '#4ac8d8', 3);
+  drawRing(ctx, 452, '#c89b38', 7);
+  drawRing(ectx, 452, '#996a1c', 5);
+  drawRing(ctx, 410, '#7244b0', 3, [16, 10]);
+  drawRing(ectx, 410, '#853de0', 3, [16, 10]);
+  drawRing(ctx, 290, '#c89b38', 4);
+  drawRing(ectx, 290, '#a67622', 4);
+  drawRing(ctx, 165, '#47c8db', 3);
   drawRing(ectx, 165, '#2b95ab', 3);
 
-  // Hexagram / Alchemical star in center
+  // Alchemical Hexagram
   for (let offset = 0; offset < 2; offset++) {
     ctx.beginPath();
     ectx.beginPath();
@@ -98,15 +105,15 @@ function buildSanctumFloorTextures(): { map: THREE.CanvasTexture; emissiveMap: T
         ectx.lineTo(px, py);
       }
     }
-    ctx.strokeStyle = 'rgba(168, 105, 255, 0.55)';
+    ctx.strokeStyle = 'rgba(168, 105, 255, 0.42)';
     ctx.lineWidth = 3;
     ctx.stroke();
-    ectx.strokeStyle = 'rgba(142, 70, 255, 0.72)';
+    ectx.strokeStyle = 'rgba(130, 62, 235, 0.65)';
     ectx.lineWidth = 3;
     ectx.stroke();
   }
 
-  // Stylized alchemical glyphs around outer ring
+  // Stylized alchemical glyphs
   const glyphs = ['☉', '☽', '☿', '♀', '♂', '♃', '♄', '△', '▽', '◈', '✦', '⊕'];
   ctx.font = 'bold 28px serif';
   ctx.textAlign = 'center';
@@ -117,18 +124,18 @@ function buildSanctumFloorTextures(): { map: THREE.CanvasTexture; emissiveMap: T
 
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
-    const gx = cx + Math.cos(a) * 428;
-    const gy = cy + Math.sin(a) * 428;
+    const gx = cx + Math.cos(a) * 430;
+    const gy = cy + Math.sin(a) * 430;
     ctx.fillStyle = '#e6c15c';
     ctx.fillText(glyphs[i], gx, gy);
-    ectx.fillStyle = '#d49d2a';
+    ectx.fillStyle = '#c48f22';
     ectx.fillText(glyphs[i], gx, gy);
   }
 
-  // Inner subtle cyan Ouroboros core glow
+  // Subtle Ouroboros center core glow
   const inner = ectx.createRadialGradient(cx, cy, 5, cx, cy, 155);
-  inner.addColorStop(0, 'rgba(70, 220, 240, 0.25)');
-  inner.addColorStop(0.7, 'rgba(130, 50, 220, 0.14)');
+  inner.addColorStop(0, 'rgba(70, 220, 240, 0.2)');
+  inner.addColorStop(0.7, 'rgba(120, 48, 210, 0.12)');
   inner.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ectx.fillStyle = inner;
   ectx.beginPath();
@@ -160,7 +167,7 @@ export class SanctumArena {
   public readonly group = new THREE.Group();
   public pillars: CoverPillarVisual[] = [];
   private floorMat!: THREE.MeshStandardMaterial;
-  private torchLights: Array<{ light: THREE.PointLight; baseIntensity: number; phase: number }> = [];
+  private torchLights: Array<{ light: THREE.PointLight; baseIntensity: number; phase: number; flame: THREE.Mesh }> = [];
   private runeDust!: THREE.Points;
   private outerMist!: THREE.Mesh;
 
@@ -171,27 +178,27 @@ export class SanctumArena {
       map,
       emissiveMap,
       emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.72,
-      roughness: 0.78,
-      metalness: 0.16,
+      emissiveIntensity: 0.65,
+      roughness: 0.82,
+      metalness: 0.14,
     });
     const floor = new THREE.Mesh(
-      new THREE.CylinderGeometry(ARENA_RADIUS + 0.4, ARENA_RADIUS + 1.1, 1.8, 48),
+      new THREE.CylinderGeometry(ARENA_RADIUS + 0.45, ARENA_RADIUS + 1.4, 2.0, 48),
       this.floorMat
     );
-    floor.position.y = -0.9;
+    floor.position.y = -1.0;
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    // 2) Raised stone gold-trimmed outer rim
+    // 2) Raised obsidian gold-trimmed outer rim
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(ARENA_RADIUS + 0.18, 0.36, 10, 48),
+      new THREE.TorusGeometry(ARENA_RADIUS + 0.22, 0.42, 10, 48),
       new THREE.MeshStandardMaterial({
-        color: 0x3b2f4d,
-        emissive: 0x6f4a17,
-        emissiveIntensity: 0.35,
-        roughness: 0.6,
-        metalness: 0.45,
+        color: 0x312645,
+        emissive: 0x7a5018,
+        emissiveIntensity: 0.32,
+        roughness: 0.58,
+        metalness: 0.48,
       })
     );
     rim.rotation.x = Math.PI / 2;
@@ -201,11 +208,11 @@ export class SanctumArena {
 
     // 3) Outer abyssal mist ring
     this.outerMist = new THREE.Mesh(
-      new THREE.RingGeometry(ARENA_RADIUS + 0.8, ARENA_RADIUS + 18, 48),
+      new THREE.RingGeometry(ARENA_RADIUS + 0.8, ARENA_RADIUS + 20, 48),
       new THREE.MeshBasicMaterial({
-        color: 0x221238,
+        color: 0x1a0e2c,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.62,
         side: THREE.DoubleSide,
       })
     );
@@ -213,57 +220,82 @@ export class SanctumArena {
     this.outerMist.position.y = -0.95;
     this.group.add(this.outerMist);
 
-    // 4) Perimeter decorative candelabras & broken columns
+    // 4) KayKit Dungeon Remastered arched gothic backdrop walls & crimson banners (northern hemisphere ONLY!)
+    const wallAngles = [-146, -118, -90, -62, -34];
+    const wallR = ARENA_RADIUS + 1.95;
+    for (const deg of wallAngles) {
+      const a = (deg * Math.PI) / 180;
+      const wall = assets.createInstance('wall_arched', { scale: 1.05 });
+      wall.root.position.set(Math.cos(a) * wallR, -0.35, Math.sin(a) * wallR);
+      // Face inward toward arena center
+      wall.root.rotation.y = Math.atan2(-Math.cos(a), -Math.sin(a));
+      this.group.add(wall.root);
+    }
+
+    const bannerAngles = [-132, -104, -76, -48];
+    const bannerR = ARENA_RADIUS + 1.25;
+    for (const deg of bannerAngles) {
+      const a = (deg * Math.PI) / 180;
+      const banner = assets.createInstance('banner_red', { scale: 1.0 });
+      banner.root.position.set(Math.cos(a) * bannerR, 1.45, Math.sin(a) * bannerR);
+      banner.root.rotation.y = Math.atan2(-Math.cos(a), -Math.sin(a));
+      this.group.add(banner.root);
+    }
+
+    // 5) Elevated perimeter obsidian plinths with KayKit lit torches
+    const plinthGeo = new THREE.CylinderGeometry(0.48, 0.62, 1.15, 8);
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x261d36,
+      roughness: 0.72,
+      metalness: 0.25,
+    });
     const perimeterCount = 6;
     for (let i = 0; i < perimeterCount; i++) {
       const a = (i / perimeterCount) * Math.PI * 2 + Math.PI / 6;
-      const dist = ARENA_RADIUS + 0.8;
-      const cand = assets.createInstance('candelabrum', { scale: 1.0 });
-      cand.root.position.set(Math.cos(a) * dist, 0, Math.sin(a) * dist);
-      cand.root.rotation.y = -a;
-      this.group.add(cand.root);
+      const dist = ARENA_RADIUS + 0.72;
+      const px = Math.cos(a) * dist;
+      const pz = Math.sin(a) * dist;
 
-      const flameLight = new THREE.PointLight(0xffa94d, 8.5, 11, 2);
-      flameLight.position.set(Math.cos(a) * (dist - 0.3), 3.1, Math.sin(a) * (dist - 0.3));
+      const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+      plinth.position.set(px, 0.55, pz);
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      this.group.add(plinth);
+
+      const torch = assets.createInstance('candelabrum', { scale: 0.85 });
+      torch.root.position.set(px, 1.05, pz);
+      torch.root.rotation.y = -a;
+      this.group.add(torch.root);
+
+      const flameLight = new THREE.PointLight(0xffa94d, 9.5, 13, 2);
+      flameLight.position.set(Math.cos(a) * (dist - 0.35), 3.3, Math.sin(a) * (dist - 0.35));
       this.group.add(flameLight);
-      this.torchLights.push({ light: flameLight, baseIntensity: 8.5, phase: i * 1.7 });
 
-      // Flame glow orb on top
       const flame = new THREE.Mesh(
-        new THREE.SphereGeometry(0.18, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffd275 })
+        new THREE.OctahedronGeometry(0.2, 0),
+        new THREE.MeshBasicMaterial({ color: 0xffcf6e })
       );
-      flame.position.set(Math.cos(a) * dist, 2.9, Math.sin(a) * dist);
+      flame.position.set(px, 2.95, pz);
       this.group.add(flame);
+
+      this.torchLights.push({ light: flameLight, baseIntensity: 9.5, phase: i * 1.7, flame });
     }
 
-    // Grimoire open book lectern on the north edge
-    const book = assets.createInstance('book', { scale: 0.62 });
-    book.root.position.set(0, 0.25, -(ARENA_RADIUS + 1.05));
-    book.root.rotation.x = 0.25;
-    this.group.add(book.root);
-
-    // Decorative outer ruined columns behind north/sides for depth silhouette
-    for (const [x, z, rot] of [
-      [-12.5, -12.0, 0.4],
-      [12.5, -12.0, -0.5],
-      [-15.8, -1.5, 1.2],
-      [15.8, -1.5, -1.2],
-    ]) {
-      const col = assets.createInstance('column_broken', { scale: 1.45 });
-      col.root.position.set(x, -0.3, z);
-      col.root.rotation.y = rot;
-      this.group.add(col.root);
+    // Northern ritual triple-candles framing the Ouroboros sanctuary altar
+    for (const ox of [-2.4, 2.4]) {
+      const candle = assets.createInstance('book', { scale: 1.05 });
+      candle.root.position.set(ox, 0.05, -(ARENA_RADIUS + 0.5));
+      this.group.add(candle.root);
     }
 
-    // 5) Floating arcane rune dust particles
-    const dustCount = 140;
+    // 6) Floating arcane rune dust particles
+    const dustCount = 150;
     const dustPos = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
-      const r = ARENA_RADIUS * (0.25 + Math.random() * 0.95);
+      const r = ARENA_RADIUS * (0.2 + Math.random() * 0.98);
       const a = Math.random() * Math.PI * 2;
       dustPos[i * 3] = Math.cos(a) * r;
-      dustPos[i * 3 + 1] = 0.4 + Math.random() * 7.5;
+      dustPos[i * 3 + 1] = 0.4 + Math.random() * 7.8;
       dustPos[i * 3 + 2] = Math.sin(a) * r;
     }
     const dustGeo = new THREE.BufferGeometry();
@@ -279,7 +311,7 @@ export class SanctumArena {
     this.runeDust = new THREE.Points(dustGeo, dustMat);
     this.group.add(this.runeDust);
 
-    // 6) 4 Interactive Destructible Cover Pillars
+    // 7) 4 Interactive Destructible Cover Pillars (KayKit pillar_decorated + rubble_large)
     this.pillars = PILLAR_COORDS.map((coord, idx) => {
       const state: PillarState = {
         id: idx,
@@ -299,13 +331,12 @@ export class SanctumArena {
       group.add(intactMesh.root);
       group.add(brokenMesh.root);
 
-      // Base rune ring showing pillar status / cover aura
       const crackRing = new THREE.Mesh(
         new THREE.RingGeometry(PILLAR_RADIUS * 0.95, PILLAR_RADIUS * 1.18, 24),
         new THREE.MeshBasicMaterial({
           color: 0x5ce1e6,
           transparent: true,
-          opacity: 0.35,
+          opacity: 0.34,
           side: THREE.DoubleSide,
         })
       );
@@ -313,7 +344,6 @@ export class SanctumArena {
       crackRing.position.y = 0.05;
       group.add(crackRing);
 
-      // Minimal floating HP bar (hidden while 100% intact)
       const hpBarBg = new THREE.Mesh(
         new THREE.PlaneGeometry(1.5, 0.16),
         new THREE.MeshBasicMaterial({ color: 0x100b18, side: THREE.DoubleSide })
@@ -373,16 +403,17 @@ export class SanctumArena {
   }
 
   update(timeSec: number, isBossWave: boolean, isEvolution: boolean): void {
-    // Flickering candelabra torches
     for (const t of this.torchLights) {
-      t.light.intensity = t.baseIntensity + Math.sin(timeSec * 6.5 + t.phase) * 1.15;
+      t.light.intensity = t.baseIntensity + Math.sin(timeSec * 6.5 + t.phase) * 1.4;
+      const fs = 0.85 + Math.sin(timeSec * 10 + t.phase) * 0.22;
+      t.flame.scale.set(fs, fs * 1.35, fs);
+      t.flame.rotation.y = timeSec * 2.5 + t.phase;
     }
-    // Pulse floor rune emissive during boss fights or evolution
     const targetEmissive = isBossWave
-      ? 1.05 + Math.sin(timeSec * 3.8) * 0.25
+      ? 1.0 + Math.sin(timeSec * 3.8) * 0.22
       : isEvolution
-        ? 1.35 + Math.sin(timeSec * 6.0) * 0.3
-        : 0.68 + Math.sin(timeSec * 1.5) * 0.08;
+        ? 1.25 + Math.sin(timeSec * 5.2) * 0.25
+        : 0.62 + Math.sin(timeSec * 1.5) * 0.08;
     this.floorMat.emissiveIntensity = targetEmissive;
 
     this.runeDust.rotation.y = timeSec * 0.04;

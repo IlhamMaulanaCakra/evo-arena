@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { hasClearLineOfSight, selectAutoAimTarget } from '../engine/autoAim.ts';
 import { stepCompanionAI } from '../engine/companionAI.ts';
 import { PILLAR_COORDS, PILLAR_MAX_HP, PILLAR_RADIUS } from '../engine/constants.ts';
 import { stepEnemyAI } from '../engine/enemyAI.ts';
@@ -103,5 +104,101 @@ describe('Combat Math, Pillars & Adaptive AIs', () => {
     expect(res.effectiveMode).toBe('protect');
     expect(res.wantsDeflectRoll).toBe(true);
     expect(res.targetId).toBe('E1');
+  });
+
+  it('detects clear line-of-sight around intact pillars', () => {
+    const p = samplePillars[0]; // (-6.2, -5.0)
+    expect(hasClearLineOfSight(p.x, p.z + 5, p.x, p.z - 5, samplePillars)).toBe(false);
+    expect(hasClearLineOfSight(0, 8, 0, -8, samplePillars)).toBe(true);
+    const broken = samplePillars.map((item) => ({ ...item, status: 'broken' as const }));
+    expect(hasClearLineOfSight(p.x, p.z + 5, p.x, p.z - 5, broken)).toBe(true);
+  });
+
+  it('prioritizes Tandem-marked enemy over closer unmarked enemy in Auto-Aim', () => {
+    const res = selectAutoAimTarget({
+      playerX: 0,
+      playerZ: 8,
+      enemies: [
+        { id: 'CLOSE', x: 0, z: 3, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+        { id: 'MARKED', x: 2, z: -4, vx: 4, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+      ],
+      tandemTargetId: 'MARKED',
+      pillars: [],
+      currentTargetId: null,
+      bulletSpeed: 24,
+    });
+    expect(res?.targetId).toBe('MARKED');
+    expect(res!.aimX).toBeGreaterThan(2); // subtle velocity lead applied!
+  });
+
+  it('prefers unoccluded target behind cover pillar unless ignorePillars is true', () => {
+    const p = samplePillars[0]; // (-6.2, -5.0)
+    const blocked = selectAutoAimTarget({
+      playerX: p.x,
+      playerZ: p.z + 4,
+      enemies: [
+        { id: 'BEHIND', x: p.x, z: p.z - 3, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+        { id: 'OPEN', x: 2, z: p.z + 1, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+      ],
+      tandemTargetId: null,
+      pillars: samplePillars,
+      currentTargetId: null,
+      ignorePillars: false,
+    });
+    expect(blocked?.targetId).toBe('OPEN');
+
+    const pierced = selectAutoAimTarget({
+      playerX: p.x,
+      playerZ: p.z + 4,
+      enemies: [
+        { id: 'BEHIND', x: p.x, z: p.z - 3, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+        { id: 'OPEN', x: 2, z: p.z + 1, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+      ],
+      tandemTargetId: null,
+      pillars: samplePillars,
+      currentTargetId: null,
+      ignorePillars: true,
+    });
+    expect(pierced?.targetId).toBe('BEHIND');
+  });
+
+  it('applies hysteresis to prevent Auto-Aim jitter and separates overlapping enemies', () => {
+    const pick = selectAutoAimTarget({
+      playerX: 0,
+      playerZ: 8,
+      enemies: [
+        { id: 'A', x: 0, z: 0, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+        { id: 'B', x: 0, z: 1.1, vx: 0, vz: 0, hp: 100, maxHp: 100, isBoss: false, isElite: false, isBonusAlpha: false },
+      ],
+      tandemTargetId: null,
+      pillars: [],
+      currentTargetId: 'A',
+    });
+    expect(pick?.targetId).toBe('A');
+
+    const rng = new SeededRng(3);
+    const enemy = buildGenome('E1', 1, createRandomArchetypeGenes('basilisk', rng), 4.0);
+    const sep = stepEnemyAI({
+      x: 0,
+      z: 0,
+      radius: 0.8,
+      genome: enemy,
+      playerX: 0,
+      playerZ: 12,
+      playerNearPillar: false,
+      pillars: [],
+      playerBullets: [],
+      dt: 0.05,
+      lungeTimer: 0,
+      lungeCooldown: 99,
+      lungeDirX: 0,
+      lungeDirZ: 1,
+      selfId: 'E1',
+      neighbors: [
+        { id: 'E1', x: 0, z: 0, radius: 0.8 },
+        { id: 'E2', x: 0.4, z: 0, radius: 0.8 },
+      ],
+    });
+    expect(sep.vx).toBeLessThan(0); // pushed away from neighbor at +0.4
   });
 });

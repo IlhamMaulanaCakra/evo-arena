@@ -9,6 +9,7 @@ export class TelemetryPanel {
     onUpdateGA: (partial: { baseMutationRate?: number; populationScale?: number }) => void;
     onExportJSON: () => void;
     onExportCSV: () => void;
+    onClose?: () => void;
   };
   private chartCanvas: HTMLCanvasElement | null = null;
   private lastSummariesLen = -1;
@@ -27,8 +28,11 @@ export class TelemetryPanel {
     this.wired = true;
     this.el.innerHTML = `
       <div class="grim-header">
-        <div class="grim-title">◈ KITAB EVOLUSI LANGSUNG</div>
-        <div class="grim-sub">Telemetri Algoritma Genetika • Kawah Ouroboros</div>
+        <div>
+          <div class="grim-title">◈ KITAB EVOLUSI LANGSUNG</div>
+          <div class="grim-sub">Telemetri Algoritma Genetika • Tab / Esc untuk tutup</div>
+        </div>
+        <button id="btn-close-grim" class="grim-close-btn" title="Tutup Kitab (Tab / Esc)">×</button>
       </div>
 
       <section class="grim-sec">
@@ -77,10 +81,12 @@ export class TelemetryPanel {
 
     this.el.querySelector('#btn-export-json')?.addEventListener('click', () => this.actions.onExportJSON());
     this.el.querySelector('#btn-export-csv')?.addEventListener('click', () => this.actions.onExportCSV());
+    this.el.querySelector('#btn-close-grim')?.addEventListener('click', () => this.actions.onClose?.());
 
     this.el.addEventListener('click', (e) => {
       const item = (e.target as HTMLElement).closest('button[data-inspect]') as HTMLButtonElement | null;
       if (item && item.dataset.inspect) {
+        item.blur();
         this.actions.onInspect(item.dataset.inspect);
       }
     });

@@ -19,11 +19,17 @@ import {
   TANDEM_COOLDOWN_SEC,
   TANDEM_DURATION_SEC,
 } from './constants.ts';
+import { selectAutoAimTarget } from './autoAim.ts';
 import { AlchemyAudio } from './audio.ts';
 import { stepCompanionAI } from './companionAI.ts';
 import { stepEnemyAI } from './enemyAI.ts';
 import { InputManager } from './input.ts';
-import { emitPatternBullets, getSpeciesBulletColor, resolvePillarPushout } from './patterns.ts';
+import {
+  computeLeadAimAngle,
+  emitPatternBullets,
+  getSpeciesBulletColor,
+  resolvePillarPushout,
+} from './patterns.ts';
 import {
   computeHitDamage,
   resolveShrineGamble,
@@ -49,6 +55,8 @@ import {
   type BulletInstanceData,
   type ParticleInstanceData,
   SceneManager,
+  type SniperLaserData,
+  type SummonPortalData,
   type TelegraphData,
 } from '../scene/sceneManager.ts';
 import type {
@@ -72,6 +80,7 @@ import type {
   SpeciesId,
   UISnapshot,
   UpgradeCard,
+  WorldHpBarView,
 } from '../types.ts';
 
 interface EnemyEntity {
@@ -99,9 +108,30 @@ interface EnemyEntity {
   bossSlamZ: number;
   corrosionTimer: number;
   corrosionTick: number;
+  spawnTimer: number;
+  spawnDuration: number;
+  windupTimer: number;
+  windupDuration: number;
+  windupAimAngle: number;
+  trailTimer: number;
   metrics: CombatMetrics;
   model: AnimatedModelInstance;
   alive: boolean;
+}
+
+interface DyingEntity {
+  model: AnimatedModelInstance;
+  timer: number;
+  maxTimer: number;
+}
+
+interface ShockwaveVfx {
+  x: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  maxRadius: number;
+  color: number;
 }
 
 interface ActiveEnemyBullet {
@@ -127,6 +157,7 @@ interface ActiveFriendlyBullet {
   radius: number;
   damage: number;
   color: number;
+  shape?: 'needle' | 'crescent';
   isCompanion: boolean;
   isFocused: boolean;
   piercing: boolean;
@@ -192,10 +223,16 @@ export class EvoArenaGame {
   public readonly input: InputManager;
   public readonly audio = new AlchemyAudio();
   public popups: DamagePopup[] = [];
+  public worldHpBars: WorldHpBarView[] = [];
 
   private rng = new SeededRng(Date.now());
   private profiler = new PlayerHabitProfiler();
   private onSnapshot: (snap: UISnapshot) => void;
+  private grimoireCallbacks: {
+    onToggle?: () => void;
+    isOpen?: () => boolean;
+    onClose?: () => void;
+  } = {};
   private rafId: number | null = null;
   private lastTs = 0;
   private timeSec = 0;
@@ -226,11 +263,17 @@ export class EvoArenaGame {
   private playerModel: AnimatedModelInstance | null = null;
   private companionModel: AnimatedModelInstance | null = null;
   private enemies: EnemyEntity[] = [];
+  private dyingEntities: DyingEntity[] = [];
   private enemyBullets: ActiveEnemyBullet[] = [];
   private friendlyBullets: ActiveFriendlyBullet[] = [];
   private particles: ActiveParticle[] = [];
   private chests: GoldChestDrop[] = [];
   private pillarStates: PillarState[] = [];
+
+  // Staggered sub-wave queue
+  private pendingSubWaves: Genome[][] = [];
+  private subWaveDelayTimer = 0;
+  private waveSubIndex = 1;
 
   // Player live state
   private px = 0;
@@ -243,7 +286,13 @@ export class EvoArenaGame {
   private hp = 5;
   private bombs = 2;
   private bombCharge = 0;
+  private bombCooldownTimer = 0;
   private fireCooldown = 0;
+  private playerAttackAnimCooldown = 0;
+  private knightSlashVfxTimer = 0;
+  private knightSlashAngle = 0;
+  private witchBeamActive = false;
+  private shockwaveVfx: ShockwaveVfx | null = null;
   private shotCounter = 0;
   private dashTimer = 0;
   private dashCooldownTimer = 0;
@@ -251,6 +300,8 @@ export class EvoArenaGame {
   private dashDirZ = -1;
   private invulnTimer = 0;
   private autoFire = true;
+  private autoAim = true;
+  private autoAimTargetId: string | null = null;
   private recentGrazeBoostTimer = 0;
   private grazeDetonateCounter = 0;
 
@@ -284,7 +335,7 @@ export class EvoArenaGame {
   private comboDecayTimer = 0;
   private maxComboMult = 1.0;
   private totalDamageDealt = 0;
-  private lastKillerSpecies = 'Basilisk Racun';
+  private lastKillerSpecies = 'Pemburu Panah Aether';
   private chronicle: StoredChronicle = loadChronicle();
   private endSummary: UISnapshot['endSummary'] = null;
 
@@ -318,11 +369,18 @@ export class EvoArenaGame {
   private renderParticles: ParticleInstanceData[] = [];
   private renderTelegraphs: TelegraphData[] = [];
   private renderCrowns: Array<{ x: number; y: number; z: number }> = [];
+  private renderPortals: SummonPortalData[] = [];
+  private renderSniperLasers: SniperLaserData[] = [];
+  private renderVitalityOrbs: Array<{ x: number; y: number; z: number }> = [];
 
   constructor(container: HTMLElement, onSnapshot: (snap: UISnapshot) => void) {
     this.sceneManager = new SceneManager(container);
     this.input = new InputManager(container);
     this.onSnapshot = onSnapshot;
+  }
+
+  setGrimoireHooks(hooks: { onToggle: () => void; isOpen: () => boolean; onClose: () => void }): void {
+    this.grimoireCallbacks = hooks;
   }
 
   async init(onProgress?: (loaded: number, total: number, key: string) => void): Promise<void> {
@@ -336,40 +394,40 @@ export class EvoArenaGame {
 
   private spawnTitleShowcase(): void {
     this.clearDynamicEntities();
+    // Heroic front duo facing the animated KayKit Skeleton roster in the sunlit/torchlit Sanctum!
     this.playerModel = this.sceneManager.assets.createInstance(this.hero, {
-      scale: 1.0,
+      scale: 1.08,
       emissiveHex: this.hero === 'witch' ? 0x6f4cff : 0x5ce1e6,
-      emissiveIntensity: this.hero === 'witch' ? 0.24 : 0.14,
+      emissiveIntensity: this.hero === 'witch' ? 0.16 : 0.1,
     });
-    this.playerModel.root.position.set(-1.3, 0, 5.2);
-    this.playerModel.root.rotation.y = Math.PI;
+    this.playerModel.root.position.set(-1.7, 0, 4.4);
+    this.playerModel.root.rotation.y = Math.PI - 0.18;
     this.sceneManager.entitiesGroup.add(this.playerModel.root);
 
     this.companionHero = this.hero === 'knight' ? 'witch' : 'knight';
     this.companionModel = this.sceneManager.assets.createInstance(this.companionHero, {
-      scale: 0.96,
+      scale: 1.02,
       emissiveHex: 0x56a8ff,
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.12,
     });
-    this.companionModel.root.position.set(1.8, 0, 5.6);
-    this.companionModel.root.rotation.y = Math.PI;
+    this.companionModel.root.position.set(1.8, 0, 4.7);
+    this.companionModel.root.rotation.y = Math.PI + 0.18;
     this.sceneManager.entitiesGroup.add(this.companionModel.root);
 
-    // Showcase a few animated cursed beasts around the sanctum
     const showcase: Array<{ sp: SpeciesId; x: number; z: number; hex: number }> = [
-      { sp: 'basilisk', x: -5.4, z: -2.2, hex: SPECIES_META.basilisk.baseColor },
-      { sp: 'spider', x: -2.0, z: -5.6, hex: SPECIES_META.spider.baseColor },
-      { sp: 'wasp', x: 2.3, z: -5.3, hex: SPECIES_META.wasp.baseColor },
-      { sp: 'wolf', x: 5.5, z: -2.0, hex: SPECIES_META.wolf.baseColor },
+      { sp: 'basilisk', x: -5.2, z: -1.4, hex: SPECIES_META.basilisk.baseColor },
+      { sp: 'spider', x: -1.9, z: -4.2, hex: SPECIES_META.spider.baseColor },
+      { sp: 'wasp', x: 1.9, z: -4.2, hex: SPECIES_META.wasp.baseColor },
+      { sp: 'wolf', x: 5.2, z: -1.4, hex: SPECIES_META.wolf.baseColor },
     ];
     for (const s of showcase) {
       const m = this.sceneManager.assets.createInstance(s.sp, {
-        scale: 1.08,
+        scale: 1.06,
         emissiveHex: s.hex,
-        emissiveIntensity: 0.28,
+        emissiveIntensity: 0.16,
       });
       m.root.position.set(s.x, 0, s.z);
-      m.root.rotation.y = Math.atan2(-s.x, 5 - s.z);
+      m.root.rotation.y = Math.atan2(-s.x, 4.5 - s.z);
       this.sceneManager.entitiesGroup.add(m.root);
       this.enemies.push({
         id: `SHOW-${s.sp}`,
@@ -396,6 +454,12 @@ export class EvoArenaGame {
         bossSlamZ: 0,
         corrosionTimer: 0,
         corrosionTick: 0,
+        spawnTimer: 0,
+        spawnDuration: 0.85,
+        windupTimer: 0,
+        windupDuration: 0.34,
+        windupAimAngle: 0,
+        trailTimer: 0,
         metrics: createEmptyMetrics(),
         model: m,
         alive: true,
@@ -446,6 +510,15 @@ export class EvoArenaGame {
   toggleAutoFire(): void {
     this.autoFire = !this.autoFire;
     this.showToast(this.autoFire ? 'Tembak Otomatis: AKTIF' : 'Tembak Otomatis: MANUAL');
+    this.emitSnapshot();
+  }
+
+  toggleAutoAim(): void {
+    this.autoAim = !this.autoAim;
+    if (!this.autoAim) {
+      this.autoAimTargetId = null;
+    }
+    this.showToast(this.autoAim ? 'Bidik Otomatis: AKTIF' : 'Bidik Manual (Mouse)');
     this.emitSnapshot();
   }
 
@@ -545,7 +618,14 @@ export class EvoArenaGame {
     this.companionRecoverTimer = 0;
     this.tandemTargetId = null;
     this.tandemTimer = 0;
-    this.invulnTimer = 1.2;
+    this.autoFire = true;
+    this.autoAim = true;
+    this.autoAimTargetId = null;
+    this.bombCooldownTimer = 0;
+    this.knightSlashVfxTimer = 0;
+    this.witchBeamActive = false;
+    this.shockwaveVfx = null;
+    this.invulnTimer = 1.25;
 
     this.clearDynamicEntities();
     this.restoreAllPillars();
@@ -553,7 +633,7 @@ export class EvoArenaGame {
     this.playerModel = this.sceneManager.assets.createInstance(this.hero, {
       scale: 1.0,
       emissiveHex: this.hero === 'witch' ? 0x6f4cff : 0x5ce1e6,
-      emissiveIntensity: this.hero === 'witch' ? 0.24 : 0.18,
+      emissiveIntensity: this.hero === 'witch' ? 0.14 : 0.08,
     });
     this.playerModel.root.position.set(this.px, 0, this.pz);
     this.sceneManager.entitiesGroup.add(this.playerModel.root);
@@ -561,7 +641,7 @@ export class EvoArenaGame {
     this.companionModel = this.sceneManager.assets.createInstance(this.companionHero, {
       scale: 0.94,
       emissiveHex: 0x56a8ff,
-      emissiveIntensity: 0.14,
+      emissiveIntensity: 0.1,
     });
     this.companionModel.root.position.set(this.cx, 0, this.cz);
     this.sceneManager.entitiesGroup.add(this.companionModel.root);
@@ -759,21 +839,109 @@ export class EvoArenaGame {
       this.sceneManager.entitiesGroup.remove(e.model.root);
       e.model.dispose();
     }
+    for (const d of this.dyingEntities) {
+      this.sceneManager.entitiesGroup.remove(d.model.root);
+      d.model.dispose();
+    }
     for (const c of this.chests) {
       this.sceneManager.entitiesGroup.remove(c.model.root);
       c.model.dispose();
     }
     this.enemies = [];
+    this.dyingEntities = [];
+    this.pendingSubWaves = [];
     this.chests = [];
     this.enemyBullets = [];
     this.friendlyBullets = [];
     this.particles = [];
+    this.worldHpBars = [];
     this.sceneManager.updateInstancedBullets([], [], []);
     this.sceneManager.updateParticles([]);
     this.sceneManager.updateTelegraphs([]);
     this.sceneManager.updateEliteCrowns([], 0);
+    this.sceneManager.updateSummonPortals([], 0);
+    this.sceneManager.updateSniperLasers([]);
+    this.sceneManager.updateVitalityOrbs([], 0);
+    this.sceneManager.updateShockwave(null);
     this.sceneManager.bossSpellRing.visible = false;
     this.sceneManager.tandemRingMesh.visible = false;
+    this.sceneManager.autoAimReticleMesh.visible = false;
+    this.sceneManager.witchBeamGroup.visible = false;
+    this.sceneManager.knightSlashMesh.visible = false;
+    this.sceneManager.playerInvulnDome.visible = false;
+  }
+
+  private spawnEnemyBatch(batch: Genome[], isInitialBatch: boolean): void {
+    const diffMeta = DIFFICULTY_META[this.difficulty];
+    const hpScale = (1 + (this.generation - 1) * 0.22) * diffMeta.enemyHpMult;
+
+    batch.forEach((g, idx) => {
+      const a = (idx / Math.max(1, batch.length)) * Math.PI * 1.35 - Math.PI * 1.18 + this.rng.range(-0.18, 0.18);
+      const r = this.rng.range(6.8, 11.2);
+      let sx = Math.cos(a) * r;
+      let sz = Math.sin(a) * r * 0.72 - 1.8;
+      // Push away from pillars and player
+      const pushed = resolvePillarPushout(sx, sz, 1.0, this.pillarStates);
+      sx = pushed.x;
+      sz = pushed.z;
+      if (Math.hypot(sx - this.px, sz - this.pz) < 4.5) {
+        sz = Math.min(-3.0, sz - 4.0);
+      }
+
+      const isBonusAlpha = g.id.endsWith('-ALPHA');
+      const baseHp = (g.species === 'wolf' ? 175 : g.species === 'spider' ? 145 : g.species === 'basilisk' ? 118 : 108) * (0.76 + g.genes.vitality * 0.9);
+      const maxHp = Math.round(baseHp * hpScale * (g.isElite ? 1.38 : 1) * (isBonusAlpha ? 1.45 : 1));
+      const model = this.sceneManager.assets.createInstance(g.species, {
+        scale: g.scaleMultiplier * (isBonusAlpha ? 1.24 : 1.0),
+        emissiveHex: isBonusAlpha ? 0xffd166 : g.emissiveColor,
+        emissiveIntensity: g.isElite || isBonusAlpha ? 0.26 : 0.12,
+      });
+      model.root.position.set(sx, 0, sz);
+      model.root.scale.set(1, 0.05, 1);
+      model.play('spawn', 0.04);
+      this.sceneManager.entitiesGroup.add(model.root);
+
+      this.enemies.push({
+        id: g.id,
+        genome: g,
+        isBoss: false,
+        isBonusAlpha,
+        x: sx,
+        z: sz,
+        vx: 0,
+        vz: 0,
+        radius: 0.78 * g.scaleMultiplier * (isBonusAlpha ? 1.15 : 1),
+        hp: maxHp,
+        maxHp,
+        fireTimer: this.rng.range(isInitialBatch ? 1.1 : 0.9, isInitialBatch ? 2.5 : 2.1),
+        spiralAngle: this.rng.range(0, Math.PI * 2),
+        lungeTimer: 0,
+        lungeCooldown: this.rng.range(3.2, 5.5),
+        lungeDirX: 0,
+        lungeDirZ: 1,
+        bossPhase: 1,
+        bossSlamTimer: 99,
+        bossSlamActive: 0,
+        bossSlamX: 0,
+        bossSlamZ: 0,
+        corrosionTimer: 0,
+        corrosionTick: 0,
+        spawnTimer: 0.85,
+        spawnDuration: 0.85,
+        windupTimer: 0,
+        windupDuration: g.genes.leadPrediction >= 0.58 ? 0.45 : 0.34,
+        windupAimAngle: 0,
+        trailTimer: 0,
+        metrics: createEmptyMetrics(),
+        model,
+        alive: true,
+      });
+    });
+
+    if (!isInitialBatch) {
+      this.audio.playSummon();
+      this.showToast(`Gelombang Bantuan #${this.waveSubIndex} bangkit dari portal!`);
+    }
   }
 
   private spawnWave(genomes: Genome[]): void {
@@ -783,8 +951,9 @@ export class EvoArenaGame {
     }
     this.enemies = [];
     this.evaluatedThisWave = [];
-    const diffMeta = DIFFICULTY_META[this.difficulty];
-    const hpScale = (1 + (this.generation - 1) * 0.2) * diffMeta.enemyHpMult;
+    this.pendingSubWaves = [];
+    this.subWaveDelayTimer = 0;
+    this.waveSubIndex = 1;
 
     const list = [...genomes];
     if (this.pendingBonusAlpha) {
@@ -800,54 +969,26 @@ export class EvoArenaGame {
       this.showToast('Alpha Mutan Bonus turun! Tumbangkan untuk Peti Emas!');
     }
 
-    list.forEach((g, idx) => {
-      const a = (idx / Math.max(1, list.length)) * Math.PI * 1.3 - Math.PI * 1.15;
-      const r = this.rng.range(7.2, 11.2);
-      const sx = Math.cos(a) * r;
-      const sz = Math.sin(a) * r * 0.72 - 2.2;
-      const isBonusAlpha = g.id.endsWith('-ALPHA');
-      const baseHp = (g.species === 'wolf' ? 145 : g.species === 'spider' ? 120 : 88) * (0.72 + g.genes.vitality * 0.9);
-      const maxHp = Math.round(baseHp * hpScale * (g.isElite ? 1.35 : 1) * (isBonusAlpha ? 1.4 : 1));
-      const model = this.sceneManager.assets.createInstance(g.species, {
-        scale: g.scaleMultiplier * (isBonusAlpha ? 1.24 : 1.0),
-        emissiveHex: isBonusAlpha ? 0xffd166 : g.emissiveColor,
-        emissiveIntensity: g.isElite || isBonusAlpha ? 0.42 : 0.22,
-      });
-      model.root.position.set(sx, 0, sz);
-      this.sceneManager.entitiesGroup.add(model.root);
+    // Staggered wave partitioning for fair, dynamic bullet-hell pacing
+    const n = list.length;
+    if (n <= 8) {
+      const first = Math.min(4, n);
+      this.pendingSubWaves.push(list.slice(0, first));
+      if (n > first) this.pendingSubWaves.push(list.slice(first));
+    } else if (n <= 11) {
+      this.pendingSubWaves.push(list.slice(0, 5));
+      this.pendingSubWaves.push(list.slice(5));
+    } else {
+      const chunk = Math.ceil(n / 3);
+      for (let i = 0; i < n; i += chunk) {
+        this.pendingSubWaves.push(list.slice(i, i + chunk));
+      }
+    }
 
-      this.enemies.push({
-        id: g.id,
-        genome: g,
-        isBoss: false,
-        isBonusAlpha,
-        x: sx,
-        z: sz,
-        vx: 0,
-        vz: 0,
-        radius: 0.78 * g.scaleMultiplier * (isBonusAlpha ? 1.15 : 1),
-        hp: maxHp,
-        maxHp,
-        fireTimer: this.rng.range(0.8, 2.3),
-        spiralAngle: this.rng.range(0, Math.PI * 2),
-        lungeTimer: 0,
-        lungeCooldown: this.rng.range(3.0, 5.2),
-        lungeDirX: 0,
-        lungeDirZ: 1,
-        bossPhase: 1,
-        bossSlamTimer: 99,
-        bossSlamActive: 0,
-        bossSlamX: 0,
-        bossSlamZ: 0,
-        corrosionTimer: 0,
-        corrosionTick: 0,
-        metrics: createEmptyMetrics(),
-        model,
-        alive: true,
-      });
-    });
+    const initial = this.pendingSubWaves.shift() ?? [];
+    this.spawnEnemyBatch(initial, true);
 
-    this.waveTotalEnemies = this.enemies.length;
+    this.waveTotalEnemies = n;
     this.waveElapsedSec = 0;
   }
 
@@ -857,17 +998,18 @@ export class EvoArenaGame {
       e.model.dispose();
     }
     this.enemies = [];
+    this.pendingSubWaves = [];
     this.evaluatedThisWave = [];
     const diffMeta = DIFFICULTY_META[this.difficulty];
     const maxHp = Math.round(
-      (boss.bossTier === 1 ? 1550 : 2500 + Math.max(0, this.generation - 6) * 420) *
+      (boss.bossTier === 1 ? 2400 : 3900 + Math.max(0, this.generation - 6) * 650) *
         diffMeta.enemyHpMult
     );
 
     const model = this.sceneManager.assets.createInstance(boss.modelKey, {
       scale: 1.0,
       emissiveHex: boss.emissiveColor,
-      emissiveIntensity: 0.36,
+      emissiveIntensity: 0.24,
     });
     model.root.position.set(0, 0, -6.5);
     this.sceneManager.entitiesGroup.add(model.root);
@@ -884,7 +1026,7 @@ export class EvoArenaGame {
       radius: boss.bossTier === 1 ? 1.85 : 2.1,
       hp: maxHp,
       maxHp,
-      fireTimer: 1.2,
+      fireTimer: 1.35,
       spiralAngle: 0,
       lungeTimer: 0,
       lungeCooldown: 99,
@@ -897,6 +1039,12 @@ export class EvoArenaGame {
       bossSlamZ: 0,
       corrosionTimer: 0,
       corrosionTick: 0,
+      spawnTimer: 0,
+      spawnDuration: 0.85,
+      windupTimer: 0,
+      windupDuration: 0.3,
+      windupAimAngle: 0,
+      trailTimer: 0,
       metrics: createEmptyMetrics(),
       model,
       alive: true,
@@ -919,11 +1067,13 @@ export class EvoArenaGame {
       const model = this.sceneManager.assets.createInstance(sp, {
         scale: 1.05,
         emissiveHex: 0xffd166,
-        emissiveIntensity: 0.45,
+        emissiveIntensity: 0.28,
       });
       const sx = i === 0 ? -5.5 : 5.5;
       const sz = -4.2;
       model.root.position.set(sx, 0, sz);
+      model.root.scale.set(1, 0.05, 1);
+      model.play('spawn', 0.04);
       this.sceneManager.entitiesGroup.add(model.root);
       this.enemies.push({
         id: g.id,
@@ -935,9 +1085,9 @@ export class EvoArenaGame {
         vx: 0,
         vz: 0,
         radius: 0.78,
-        hp: 165,
-        maxHp: 165,
-        fireTimer: 1.0,
+        hp: 195,
+        maxHp: 195,
+        fireTimer: 1.15,
         spiralAngle: 0,
         lungeTimer: 0,
         lungeCooldown: 4.0,
@@ -950,6 +1100,12 @@ export class EvoArenaGame {
         bossSlamZ: 0,
         corrosionTimer: 0,
         corrosionTick: 0,
+        spawnTimer: 0.85,
+        spawnDuration: 0.85,
+        windupTimer: 0,
+        windupDuration: 0.36,
+        windupAimAngle: 0,
+        trailTimer: 0,
         metrics: createEmptyMetrics(),
         model,
         alive: true,
@@ -1113,8 +1269,9 @@ export class EvoArenaGame {
   }
 
   private triggerSpellBomb(): void {
-    if (this.bombs <= 0) return;
+    if (this.bombs <= 0 || this.bombCooldownTimer > 0) return;
     this.bombs -= 1;
+    this.bombCooldownTimer = 0.6;
     this.invulnTimer = Math.max(this.invulnTimer, 1.5);
     this.audio.playBomb();
     this.sceneManager.addShake(0.95);
@@ -1145,6 +1302,14 @@ export class EvoArenaGame {
       }
     }
     this.spawnParticles(this.px, 1.0, this.pz, this.hero === 'knight' ? 0xffd166 : 0x5ce1e6, 42, 11.5);
+    this.shockwaveVfx = {
+      x: this.px,
+      z: this.pz,
+      age: 0,
+      maxAge: 0.48,
+      maxRadius: this.hero === 'knight' ? 10.5 : 17.5,
+      color: this.hero === 'knight' ? 0xffd166 : 0x5ce1e6,
+    };
     this.showToast(
       `${HERO_META[this.hero].bombDesc}! (${cleared} peluru terhapus)`
     );
@@ -1157,7 +1322,7 @@ export class EvoArenaGame {
     isCompanion: boolean,
     canTriggerOvercrit: boolean
   ): void {
-    if (!e.alive) return;
+    if (!e.alive || e.spawnTimer > 0) return;
     const comboMult = getComboTier(this.comboPoints).mult;
     const isTandem = this.tandemTargetId === e.id && this.tandemTimer > 0;
 
@@ -1200,12 +1365,17 @@ export class EvoArenaGame {
       }
     }
 
+    // Soft burst cap on Bosses so Phase 1 & 2 spell cards shine cleanly
+    if (e.isBoss) {
+      dmgAmount = Math.min(dmgAmount, Math.round(e.maxHp * 0.085));
+    }
+
     e.hp -= dmgAmount;
     if (!isCompanion) {
       this.totalDamageDealt += dmgAmount;
-      this.addPopup(e.x, e.isBoss ? 3.2 : 1.9, e.z, dmgAmount, popupKind, label);
+      this.addPopup(e.x, e.isBoss ? 3.4 : 2.1, e.z, dmgAmount, popupKind, label);
     } else if (this.rng.chance(0.45)) {
-      this.addPopup(e.x, 1.8, e.z, dmgAmount, 'normal');
+      this.addPopup(e.x, 1.9, e.z, dmgAmount, 'normal');
     }
     e.model.flashWhite(0.06);
 
@@ -1216,7 +1386,7 @@ export class EvoArenaGame {
     // Check Boss Phase 2 ("Mutasi Puncak / Ouroboros Terbangun")
     if (e.isBoss && e.bossPhase === 1 && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
       e.bossPhase = 2;
-      this.enemyBullets = []; // brief fair screen clear on phase shift
+      this.enemyBullets = [];
       this.sceneManager.addShake(0.8);
       this.spawnParticles(e.x, 2.0, e.z, 0xffd166, 36, 9.5);
       this.audio.playBossWarning();
@@ -1233,7 +1403,7 @@ export class EvoArenaGame {
   private handleEnemyKilled(e: EnemyEntity): void {
     if (!e.alive) return;
     e.alive = false;
-    e.model.play('death', 0.08);
+    e.model.play('death', 0.06);
     this.spawnParticles(e.x, 1.1, e.z, e.isBoss ? 0xffd166 : e.genome.emissiveColor, e.isBoss ? 55 : 18, e.isBoss ? 12 : 6.5);
     this.audio.playEnemyDie();
     this.kills += 1;
@@ -1253,7 +1423,6 @@ export class EvoArenaGame {
         diffMeta.scoreMult
     );
 
-    // Evaluate GA fitness for non-minion enemies
     e.genome.fitness = computeFitness(e.metrics);
     e.genome.lastMetrics = { ...e.metrics };
     if (!e.id.includes('-M')) {
@@ -1264,8 +1433,10 @@ export class EvoArenaGame {
       this.tandemTargetId = null;
       this.tandemTimer = 0;
     }
+    if (this.autoAimTargetId === e.id) {
+      this.autoAimTargetId = null;
+    }
 
-    // Spawn 3D gold loot chest when Shrine Bonus Alpha is slain!
     if (e.isBonusAlpha) {
       const chestModel = this.sceneManager.assets.createInstance('chest_gold', {
         scale: 1.15,
@@ -1278,9 +1449,8 @@ export class EvoArenaGame {
       this.addPopup(e.x, 2.2, e.z, 0, 'chest', 'PETI EMAS!');
     }
 
-    // Remove visual cleanly
-    this.sceneManager.entitiesGroup.remove(e.model.root);
-    e.model.dispose();
+    // Play Death_A dissolve before disposing mesh cleanly
+    this.dyingEntities.push({ model: e.model, timer: 0.46, maxTimer: 0.46 });
   }
 
   private damagePillar(pillarIdx: number, amount: number): void {
@@ -1302,19 +1472,35 @@ export class EvoArenaGame {
     this.sceneManager.syncPillars(this.pillarStates);
   }
 
+  private computeBeamMaxLength(ox: number, oz: number, ang: number, maxLen: number): number {
+    const dx = Math.cos(ang);
+    const dz = Math.sin(ang);
+    let best = maxLen;
+    // Clip to arena rim
+    const b = 2 * (ox * dx + oz * dz);
+    const c = ox * ox + oz * oz - (ARENA_RADIUS - 0.15) * (ARENA_RADIUS - 0.15);
+    const disc = b * b - 4 * c;
+    if (disc >= 0) {
+      const t = (-b + Math.sqrt(disc)) * 0.5;
+      if (t > 0 && t < best) best = t;
+    }
+    return best;
+  }
+
   private stepGameplay(dt: number): void {
     this.waveElapsedSec += dt;
     this.runElapsedSec += dt;
 
-    if (this.input.consumeAutoFireToggle()) {
-      this.toggleAutoFire();
-    }
+    if (this.bombCooldownTimer > 0) this.bombCooldownTimer -= dt;
     if (this.input.consumeStanceCycle()) {
       this.cycleCompanionStance();
     }
     if (this.input.consumeBomb()) {
       this.triggerSpellBomb();
     }
+
+    if (this.playerAttackAnimCooldown > 0) this.playerAttackAnimCooldown -= dt;
+    if (this.knightSlashVfxTimer > 0) this.knightSlashVfxTimer -= dt;
 
     // Combo decay
     if (this.comboDecayTimer > 0) {
@@ -1365,6 +1551,7 @@ export class EvoArenaGame {
             radius: 0.3,
             damage: this.stats.damage * 1.15,
             color: 0xffd166,
+            shape: this.hero === 'knight' ? 'crescent' : 'needle',
             isCompanion: false,
             isFocused: false,
             piercing: false,
@@ -1421,37 +1608,87 @@ export class EvoArenaGame {
       this.pz = pushedPlayer.z;
     }
 
-    // Check pillar bastion aura
     const nearPillar = this.pillarStates.some(
       (p) => p.status !== 'broken' && Math.hypot(this.px - p.x, this.pz - p.z) < 3.4
     );
 
-    // Update mouse aim on y = PLAY_Y
-    if (this.input.hasMouseMoved) {
-      const hit = this.sceneManager.screenToPlayPlane(this.input.mouseClientX, this.input.mouseClientY);
-      if (hit) {
-        this.aimX = hit.x;
-        this.aimZ = hit.z;
+    // Auto-Aim + seamless manual override while holding Left-Click
+    const activeTargets = this.enemies.filter((e) => e.alive && e.spawnTimer <= 0);
+    if (this.autoAim && !this.input.mouseDown) {
+      const pick = selectAutoAimTarget({
+        playerX: this.px,
+        playerZ: this.pz,
+        enemies: activeTargets.map((e) => ({
+          id: e.id,
+          x: e.x,
+          z: e.z,
+          vx: e.vx,
+          vz: e.vz,
+          hp: e.hp,
+          maxHp: e.maxHp,
+          isBoss: e.isBoss,
+          isElite: e.genome.isElite,
+          isBonusAlpha: e.isBonusAlpha,
+        })),
+        tandemTargetId: this.tandemTimer > 0 ? this.tandemTargetId : null,
+        pillars: this.pillarStates,
+        currentTargetId: this.autoAimTargetId,
+        bulletSpeed: this.stats.bulletSpeed,
+        ignorePillars: this.hero === 'witch' && isFocused,
+      });
+
+      if (pick) {
+        const switched = pick.targetId !== this.autoAimTargetId;
+        this.autoAimTargetId = pick.targetId;
+        const blend = switched ? 0.55 : Math.min(1, dt * 16);
+        this.aimX += (pick.aimX - this.aimX) * blend;
+        this.aimZ += (pick.aimZ - this.aimZ) * blend;
+        const lockedEnt = activeTargets.find((e) => e.id === pick.targetId);
+        if (lockedEnt) {
+          this.sceneManager.autoAimReticleMesh.visible = true;
+          this.sceneManager.autoAimReticleMesh.position.set(lockedEnt.x, 0.09, lockedEnt.z);
+          this.sceneManager.autoAimReticleMesh.rotation.y = this.timeSec * 2.4;
+          this.sceneManager.autoAimReticleMesh.scale.setScalar(lockedEnt.isBoss ? 1.9 : 1.0);
+        }
+      } else {
+        this.autoAimTargetId = null;
+        this.sceneManager.autoAimReticleMesh.visible = false;
       }
     } else {
-      // Auto-aim closest enemy if player hasn't moved mouse yet
-      const alive = this.enemies.find((e) => e.alive);
-      if (alive) {
-        this.aimX = alive.x;
-        this.aimZ = alive.z;
+      this.autoAimTargetId = null;
+      this.sceneManager.autoAimReticleMesh.visible = false;
+      if (this.input.hasMouseMoved) {
+        const hit = this.sceneManager.screenToPlayPlane(this.input.mouseClientX, this.input.mouseClientY);
+        if (hit) {
+          this.aimX = hit.x;
+          this.aimZ = hit.z;
+        }
       }
     }
 
+    // Player visual + clean translucent invuln dome (NO blinding white washout!)
     if (this.playerModel) {
       this.playerModel.root.position.set(this.px, 0, this.pz);
       this.playerModel.root.rotation.y = Math.atan2(this.aimX - this.px, this.aimZ - this.pz);
       const isMoving = Math.hypot(this.pvx, this.pvz) > 0.4;
-      if (this.dashTimer <= 0) this.playerModel.play(isMoving ? 'move' : 'idle', 0.14);
-      const isFlashing = this.invulnTimer > 0 && Math.floor(this.timeSec * 18) % 2 === 0;
+      if (this.dashTimer <= 0 && this.playerAttackAnimCooldown <= 0.05) {
+        this.playerModel.play(isMoving ? 'move' : 'idle', 0.14);
+      }
       const baseHex = this.hero === 'witch' ? 0x6f4cff : 0x5ce1e6;
-      const baseInt = this.hero === 'witch' ? (isFocused ? 0.34 : 0.24) : isFocused ? 0.28 : 0.18;
-      this.playerModel.setEmissive(isFlashing ? 0xffffff : baseHex, isFlashing ? 0.9 : baseInt);
+      const baseInt = this.hero === 'witch' ? (isFocused ? 0.28 : 0.14) : isFocused ? 0.18 : 0.08;
+      this.playerModel.setEmissive(baseHex, baseInt);
       this.playerModel.update(dt, this.timeSec, isMoving);
+    }
+
+    this.sceneManager.playerInvulnDome.visible = this.invulnTimer > 0;
+    if (this.invulnTimer > 0) {
+      this.sceneManager.playerInvulnDome.position.set(this.px, 1.05, this.pz);
+      const s = 0.96 + Math.sin(this.timeSec * 14) * 0.06;
+      this.sceneManager.playerInvulnDome.scale.setScalar(s);
+      this.sceneManager.playerInvulnDome.rotation.y = this.timeSec * 1.8;
+      const dMat = this.sceneManager.playerInvulnDome.material as unknown as { opacity: number; color: { setHex: (h: number) => void } };
+      dMat.color.setHex(this.hero === 'knight' ? 0xffd970 : 0x5ce1e6);
+      dMat.opacity = 0.22 + Math.sin(this.timeSec * 18) * 0.08;
     }
 
     // Focus visual core + graze ring
@@ -1468,76 +1705,104 @@ export class EvoArenaGame {
     this.fireCooldown -= dt;
     const wantsFire = this.autoFire || this.input.mouseDown;
     const effFireRate = this.stats.fireRate * (this.stats.pillarBastion && nearPillar ? 1.2 : 1);
+    const aimAngle = Math.atan2(this.aimZ - this.pz, this.aimX - this.px);
+
+    // Witch Focus 3D Piercing Starlight Laser Beam visual
+    this.witchBeamActive = this.hero === 'witch' && isFocused && wantsFire;
+    if (this.witchBeamActive) {
+      const beamLen = this.computeBeamMaxLength(this.px, this.pz, aimAngle, 24);
+      this.sceneManager.witchBeamGroup.visible = true;
+      this.sceneManager.witchBeamGroup.position.set(
+        this.px + Math.cos(aimAngle) * 0.65,
+        PLAY_Y + 0.14,
+        this.pz + Math.sin(aimAngle) * 0.65
+      );
+      this.sceneManager.witchBeamGroup.rotation.set(0, Math.atan2(Math.cos(aimAngle), Math.sin(aimAngle)), 0);
+      const pulse = 0.85 + Math.sin(this.timeSec * 36) * 0.22;
+      this.sceneManager.witchBeamGroup.scale.set(pulse, pulse, beamLen);
+    } else {
+      this.sceneManager.witchBeamGroup.visible = false;
+    }
+
     if (wantsFire && this.fireCooldown <= 0) {
       this.fireCooldown = 1 / Math.max(1.2, effFireRate);
       this.shotCounter += 1;
-      const aimAngle = Math.atan2(this.aimZ - this.pz, this.aimX - this.px);
       const isHoming = this.stats.homingEveryThird && this.shotCounter % 3 === 0;
       const bounces = this.stats.ricochetSigil ? 1 : 0;
 
+      if (this.playerAttackAnimCooldown <= 0 && this.dashTimer <= 0) {
+        this.playerAttackAnimCooldown = 0.24;
+        this.playerModel?.play('attack', 0.05);
+      }
+
       if (this.hero === 'knight') {
-        const spreads = isFocused ? [-0.07, 0, 0.07] : [-0.22, 0, 0.22];
+        const spreads = isFocused ? [-0.07, 0, 0.07] : [-0.24, 0, 0.24];
+        this.knightSlashVfxTimer = 0.18;
+        this.knightSlashAngle = Math.atan2(Math.cos(aimAngle), Math.sin(aimAngle));
         for (const off of spreads) {
           this.friendlyBullets.push({
-            x: this.px + Math.cos(aimAngle + off) * 0.65,
-            z: this.pz + Math.sin(aimAngle + off) * 0.65,
+            x: this.px + Math.cos(aimAngle + off) * 0.7,
+            z: this.pz + Math.sin(aimAngle + off) * 0.7,
             vx: Math.cos(aimAngle + off) * this.stats.bulletSpeed,
             vz: Math.sin(aimAngle + off) * this.stats.bulletSpeed,
-            radius: 0.32,
-            damage: this.stats.damage * (isFocused ? 0.85 : 0.72),
-            color: isHoming ? 0xffd166 : 0x62f0ff,
+            radius: 0.34,
+            damage: this.stats.damage * (isFocused ? 0.88 : 0.74),
+            color: isHoming ? 0xffd166 : 0x6ef7ff,
+            shape: 'crescent',
             isCompanion: false,
             isFocused,
             piercing: false,
             homing: isHoming,
             bouncesLeft: bounces,
             hitIds: new Set(),
-            life: 1.05,
+            life: 1.0,
           });
         }
+        if (this.shotCounter % 2 === 0) this.audio.playShoot('knight');
+      } else if (isFocused) {
+        // Real 3D Piercing Starlight Beam hit-scan along line segment!
+        const beamLen = this.computeBeamMaxLength(this.px, this.pz, aimAngle, 24);
+        const bx = this.px + Math.cos(aimAngle) * beamLen;
+        const bz = this.pz + Math.sin(aimAngle) * beamLen;
+        const abx = bx - this.px;
+        const abz = bz - this.pz;
+        const abLenSq = Math.max(0.001, abx * abx + abz * abz);
+        for (const e of activeTargets) {
+          if (!e.alive) continue;
+          const t = Math.max(0, Math.min(1, ((e.x - this.px) * abx + (e.z - this.pz) * abz) / abLenSq));
+          const cx = this.px + abx * t;
+          const cz = this.pz + abz * t;
+          const dist = Math.hypot(e.x - cx, e.z - cz);
+          if (dist < e.radius + 0.55) {
+            this.damageEnemy(e, this.stats.damage * 1.4, true, false, true);
+            this.spawnParticles(cx, PLAY_Y + 0.14, cz, 0x00f5ff, 3, 4.2);
+          }
+        }
+        if (this.shotCounter % 2 === 0) this.audio.playLaserTick();
       } else {
-        if (isFocused) {
-          // Piercing starlight beam bolt
+        for (const side of [-0.28, 0.28]) {
+          const perpX = -Math.sin(aimAngle) * side;
+          const perpZ = Math.cos(aimAngle) * side;
           this.friendlyBullets.push({
-            x: this.px + Math.cos(aimAngle) * 0.7,
-            z: this.pz + Math.sin(aimAngle) * 0.7,
-            vx: Math.cos(aimAngle) * (this.stats.bulletSpeed * 1.25),
-            vz: Math.sin(aimAngle) * (this.stats.bulletSpeed * 1.25),
-            radius: 0.34,
-            damage: this.stats.damage * 1.55,
-            color: 0x00f5ff,
+            x: this.px + perpX + Math.cos(aimAngle) * 0.6,
+            z: this.pz + perpZ + Math.sin(aimAngle) * 0.6,
+            vx: Math.cos(aimAngle) * this.stats.bulletSpeed,
+            vz: Math.sin(aimAngle) * this.stats.bulletSpeed,
+            radius: 0.26,
+            damage: this.stats.damage * 0.85,
+            color: isHoming ? 0xffd166 : 0x80eaff,
+            shape: 'needle',
             isCompanion: false,
-            isFocused: true,
-            piercing: true,
+            isFocused: false,
+            piercing: false,
             homing: isHoming,
             bouncesLeft: bounces,
             hitIds: new Set(),
-            life: 1.2,
+            life: 1.35,
           });
-        } else {
-          for (const side of [-0.28, 0.28]) {
-            const perpX = -Math.sin(aimAngle) * side;
-            const perpZ = Math.cos(aimAngle) * side;
-            this.friendlyBullets.push({
-              x: this.px + perpX + Math.cos(aimAngle) * 0.6,
-              z: this.pz + perpZ + Math.sin(aimAngle) * 0.6,
-              vx: Math.cos(aimAngle) * this.stats.bulletSpeed,
-              vz: Math.sin(aimAngle) * this.stats.bulletSpeed,
-              radius: 0.26,
-              damage: this.stats.damage * 0.82,
-              color: isHoming ? 0xffd166 : 0x80eaff,
-              isCompanion: false,
-              isFocused: false,
-              piercing: false,
-              homing: isHoming,
-              bouncesLeft: bounces,
-              hitIds: new Set(),
-              life: 1.35,
-            });
-          }
         }
+        if (this.shotCounter % 2 === 0) this.audio.playShoot('witch');
       }
-      if (this.shotCounter % 2 === 0) this.audio.playShoot(this.hero);
     }
 
     // Record player habit sample for GA profiler
@@ -1560,14 +1825,56 @@ export class EvoArenaGame {
     // Adaptive AI Companion update
     this.stepCompanion(dt);
 
+    // Check staggered sub-wave reinforcement trigger
+    const aliveMaterialized = this.enemies.filter((e) => e.alive && e.spawnTimer <= 0).length;
+    if (this.pendingSubWaves.length > 0) {
+      this.subWaveDelayTimer += dt;
+      if (aliveMaterialized <= 2 || this.subWaveDelayTimer >= 7.5) {
+        this.subWaveDelayTimer = 0;
+        this.waveSubIndex += 1;
+        const nextBatch = this.pendingSubWaves.shift()!;
+        this.spawnEnemyBatch(nextBatch, false);
+      }
+    }
+
     // Enemies update
     const diffMeta = DIFFICULTY_META[this.difficulty];
+    const gen1SpeedFactor = this.generation === 1 ? 0.86 : 1.0;
+    const neighborList = this.enemies
+      .filter((n) => n.alive && !n.isBoss && n.spawnTimer <= 0)
+      .map((n) => ({ id: n.id, x: n.x, z: n.z, radius: n.radius }));
+
     this.renderTelegraphs.length = 0;
     this.renderCrowns.length = 0;
+    this.renderPortals.length = 0;
+    this.renderSniperLasers.length = 0;
+    this.renderVitalityOrbs.length = 0;
     let activeBoss: EnemyEntity | null = null;
 
     for (const e of this.enemies) {
       if (!e.alive) continue;
+
+      // Summoning portal materialization intro (0.85s invulnerable rise)
+      if (e.spawnTimer > 0) {
+        e.spawnTimer = Math.max(0, e.spawnTimer - dt);
+        const progress = 1 - e.spawnTimer / Math.max(0.05, e.spawnDuration);
+        e.model.root.position.set(e.x, 0, e.z);
+        e.model.root.rotation.y = Math.atan2(this.px - e.x, this.pz - e.z);
+        const rise = 0.08 + progress * 0.92;
+        e.model.root.scale.set(1, rise, 1);
+        e.model.update(dt, this.timeSec, false);
+        this.renderPortals.push({
+          x: e.x,
+          z: e.z,
+          color: e.isBonusAlpha ? 0xffd166 : e.genome.emissiveColor,
+          progress,
+        });
+        if (e.spawnTimer <= 0) {
+          e.model.root.scale.set(1, 1, 1);
+        }
+        continue;
+      }
+
       e.metrics.survivalTime += dt;
       const distP = Math.hypot(this.px - e.x, this.pz - e.z);
       if (distP < 11.5) e.metrics.effectivePressureTime += dt;
@@ -1582,7 +1889,7 @@ export class EvoArenaGame {
           const dotDmg = Math.max(4, Math.round(this.stats.damage * 0.35));
           e.hp -= dotDmg;
           this.totalDamageDealt += dotDmg;
-          this.addPopup(e.x, 1.8, e.z, dotDmg, 'dot');
+          this.addPopup(e.x, 1.9, e.z, dotDmg, 'dot');
           if (e.hp <= 0) {
             this.handleEnemyKilled(e);
             continue;
@@ -1609,6 +1916,9 @@ export class EvoArenaGame {
           lungeCooldown: e.lungeCooldown,
           lungeDirX: e.lungeDirX,
           lungeDirZ: e.lungeDirZ,
+          selfId: e.id,
+          neighbors: neighborList,
+          windupSlow: e.windupTimer > 0,
         });
         e.x = steer.nextX;
         e.z = steer.nextZ;
@@ -1637,36 +1947,94 @@ export class EvoArenaGame {
           this.hurtPlayer(e.genome.species, e);
         }
 
-        // Firing
-        e.fireTimer -= dt * diffMeta.fireRateMult;
+        // Diegetic mutation VFX: crimson trail for high moveSpeed
+        if (e.genome.genes.moveSpeed >= 0.68 && Math.hypot(e.vx, e.vz) > 1.2) {
+          e.trailTimer -= dt;
+          if (e.trailTimer <= 0) {
+            e.trailTimer = 0.16;
+            this.spawnParticles(e.x, 0.25, e.z, 0xff3b6b, 1, 1.4);
+          }
+        }
+
+        // Firing Wind-up & Telegraph!
         e.spiralAngle += dt * (1.2 + e.genome.genes.strafeBias * 0.8);
-        if (e.fireTimer <= 0 && !steer.telegraphing) {
-          const interval = (2.7 - e.genome.genes.fireRate * 1.65) * (e.isBonusAlpha ? 0.8 : 1.0);
-          e.fireTimer = Math.max(0.7, interval);
-          const bullets = emitPatternBullets({
-            originX: e.x,
-            originZ: e.z,
-            targetX: this.px,
-            targetZ: this.pz,
-            targetVx: this.pvx,
-            targetVz: this.pvz,
-            genes: e.genome.genes,
-            pattern: e.genome.genes.patternType,
-            spiralAngle: e.spiralAngle,
-            color: getSpeciesBulletColor(e.genome.species, e.genome.isElite || e.isBonusAlpha),
-            speedMult: diffMeta.bulletSpeedMult,
-          });
-          for (const b of bullets) {
-            this.enemyBullets.push({
-              ...b,
-              ownerId: e.id,
-              ownerSpecies: e.genome.species,
-              grazed: false,
-              heavy: e.isBonusAlpha,
-              life: 6.5,
+        if (e.windupTimer > 0) {
+          e.windupTimer -= dt;
+          const progress = 1 - Math.max(0, e.windupTimer) / Math.max(0.05, e.windupDuration);
+          e.model.setEmissive(e.isBonusAlpha ? 0xffd166 : e.genome.emissiveColor, 0.2 + progress * 0.65);
+
+          if (e.genome.genes.leadPrediction >= 0.58) {
+            const leadA = computeLeadAimAngle(
+              e.x,
+              e.z,
+              this.px,
+              this.pz,
+              this.pvx,
+              this.pvz,
+              (5.2 + e.genome.genes.bulletSpeed * 7.8) * diffMeta.bulletSpeedMult * gen1SpeedFactor,
+              e.genome.genes.leadPrediction
+            );
+            e.windupAimAngle = leadA;
+            const len = Math.min(16, Math.hypot(this.px - e.x, this.pz - e.z) + 1.8);
+            this.renderSniperLasers.push({
+              x: e.x,
+              z: e.z,
+              angle: Math.atan2(Math.cos(leadA), Math.sin(leadA)),
+              length: len,
+              progress,
+              color: 0xff3b6b,
             });
           }
-          e.model.play('attack', 0.08);
+
+          if (e.windupTimer <= 0) {
+            e.model.setEmissive(e.isBonusAlpha ? 0xffd166 : e.genome.emissiveColor, e.genome.isElite || e.isBonusAlpha ? 0.26 : 0.12);
+            const interval = (2.8 - e.genome.genes.fireRate * 1.65) * (e.isBonusAlpha ? 0.8 : 1.0);
+            e.fireTimer = Math.max(0.75, interval);
+            const bullets = emitPatternBullets({
+              originX: e.x,
+              originZ: e.z,
+              targetX: this.px,
+              targetZ: this.pz,
+              targetVx: this.pvx,
+              targetVz: this.pvz,
+              genes: e.genome.genes,
+              pattern: e.genome.genes.patternType,
+              spiralAngle: e.spiralAngle,
+              color: getSpeciesBulletColor(e.genome.species, e.genome.isElite || e.isBonusAlpha),
+              speedMult: diffMeta.bulletSpeedMult * gen1SpeedFactor,
+            });
+            for (const b of bullets) {
+              this.enemyBullets.push({
+                ...b,
+                ownerId: e.id,
+                ownerSpecies: e.genome.species,
+                grazed: false,
+                heavy: e.isBonusAlpha,
+                life: 6.5,
+              });
+            }
+            e.model.play('attack', 0.06);
+          }
+        } else {
+          e.fireTimer -= dt * diffMeta.fireRateMult;
+          if (e.fireTimer <= 0 && !steer.telegraphing) {
+            e.windupDuration = e.genome.genes.leadPrediction >= 0.58 ? 0.45 : 0.34;
+            e.windupTimer = e.windupDuration;
+            e.windupAimAngle = Math.atan2(this.pz - e.z, this.px - e.x);
+          }
+        }
+
+        // Diegetic mutation VFX: orbiting crystal shields for high vitality
+        if (e.genome.genes.vitality >= 0.65) {
+          for (let k = 0; k < 2; k++) {
+            const ang = this.timeSec * 2.8 + k * Math.PI;
+            const rr = e.radius + 0.35;
+            this.renderVitalityOrbs.push({
+              x: e.x + Math.cos(ang) * rr,
+              y: 1.15 + Math.sin(this.timeSec * 4 + k) * 0.14,
+              z: e.z + Math.sin(ang) * rr,
+            });
+          }
         }
       }
 
@@ -1675,7 +2043,7 @@ export class EvoArenaGame {
       e.model.update(dt, this.timeSec, Math.hypot(e.vx, e.vz) > 0.35);
 
       if ((e.genome.isElite || e.isBonusAlpha) && !e.isBoss) {
-        this.renderCrowns.push({ x: e.x, y: 2.35 * e.genome.scaleMultiplier, z: e.z });
+        this.renderCrowns.push({ x: e.x, y: 2.38 * e.genome.scaleMultiplier, z: e.z });
       }
     }
 
@@ -1700,7 +2068,7 @@ export class EvoArenaGame {
       : null;
     if (tandemEnemy && this.tandemTimer > 0) {
       this.sceneManager.tandemRingMesh.visible = true;
-      this.sceneManager.tandemRingMesh.position.set(tandemEnemy.x, 0.09, tandemEnemy.z);
+      this.sceneManager.tandemRingMesh.position.set(tandemEnemy.x, 0.1, tandemEnemy.z);
       this.sceneManager.tandemRingMesh.rotation.z = -this.timeSec * 2.2;
       this.sceneManager.tandemRingMesh.scale.setScalar(tandemEnemy.isBoss ? 2.1 : 1.0);
     } else {
@@ -1712,9 +2080,9 @@ export class EvoArenaGame {
     this.stepEnemyBullets(dt);
     this.stepChests(dt);
 
-    // Check wave completion
+    // Check wave completion (only when both live enemies AND reinforcement queue are empty)
     const aliveCount = this.enemies.filter((e) => e.alive).length;
-    if (aliveCount === 0) {
+    if (aliveCount === 0 && this.pendingSubWaves.length === 0) {
       const wasBoss = isBossGeneration(this.generation);
       if (wasBoss) {
         this.bossRelicChoices = rollBossRelics(
@@ -1723,9 +2091,13 @@ export class EvoArenaGame {
         );
         this.phase = 'relic_draft';
         this.enemyBullets = [];
+        this.witchBeamActive = false;
+        this.sceneManager.witchBeamGroup.visible = false;
         this.audio.playEvolution();
         this.emitSnapshot();
       } else {
+        this.witchBeamActive = false;
+        this.sceneManager.witchBeamGroup.visible = false;
         this.prepareNextGeneration();
       }
     }
@@ -1928,7 +2300,7 @@ export class EvoArenaGame {
       this.audio.playTandemMark();
       const target = this.enemies.find((e) => e.id === ai.targetId);
       if (target) {
-        this.addPopup(target.x, 2.3, target.z, 0, 'tandem', 'TANDA TANDEM!');
+        this.addPopup(target.x, 3.1, target.z, 0, 'tandem', 'TANDA TANDEM!');
       }
     }
 
@@ -2231,6 +2603,52 @@ export class EvoArenaGame {
   }
 
   private stepVisuals(dt: number): void {
+    // Update dying entities (Death_A animation before clean dispose)
+    const keepDying: DyingEntity[] = [];
+    for (const d of this.dyingEntities) {
+      d.timer -= dt;
+      d.model.update(dt, this.timeSec, false);
+      if (d.timer <= 0) {
+        this.sceneManager.entitiesGroup.remove(d.model.root);
+        d.model.dispose();
+      } else {
+        const s = Math.max(0.05, d.timer / d.maxTimer);
+        d.model.root.scale.setScalar(0.55 + s * 0.45);
+        keepDying.push(d);
+      }
+    }
+    this.dyingEntities = keepDying;
+
+    // Update Knight 3D Crescent Slash VFX
+    if (this.knightSlashVfxTimer > 0) {
+      const p = 1 - this.knightSlashVfxTimer / 0.18;
+      this.sceneManager.knightSlashMesh.visible = true;
+      this.sceneManager.knightSlashMesh.position.set(this.px, PLAY_Y + 0.08, this.pz);
+      this.sceneManager.knightSlashMesh.rotation.set(0, this.knightSlashAngle - Math.PI / 2, 0);
+      this.sceneManager.knightSlashMesh.scale.setScalar(0.85 + p * 0.65);
+      const sMat = this.sceneManager.knightSlashMesh.material as unknown as { opacity: number };
+      sMat.opacity = (1 - p) * 0.88;
+    } else {
+      this.sceneManager.knightSlashMesh.visible = false;
+    }
+
+    // Update Expanding Shockwave Dome VFX
+    if (this.shockwaveVfx) {
+      this.shockwaveVfx.age += dt;
+      if (this.shockwaveVfx.age >= this.shockwaveVfx.maxAge) {
+        this.shockwaveVfx = null;
+        this.sceneManager.updateShockwave(null);
+      } else {
+        this.sceneManager.updateShockwave({
+          x: this.shockwaveVfx.x,
+          z: this.shockwaveVfx.z,
+          progress: this.shockwaveVfx.age / this.shockwaveVfx.maxAge,
+          maxRadius: this.shockwaveVfx.maxRadius,
+          color: this.shockwaveVfx.color,
+        });
+      }
+    }
+
     // Update particles
     const nextParts: ActiveParticle[] = [];
     this.renderParticles.length = 0;
@@ -2257,6 +2675,32 @@ export class EvoArenaGame {
       return p.age < p.duration;
     });
 
+    // Build diegetic world-space enemy HP bars list
+    this.worldHpBars = [];
+    if (this.phase === 'playing' || this.phase === 'paused') {
+      for (const e of this.enemies) {
+        if (!e.alive || e.isBoss || e.spawnTimer > 0) continue;
+        let traits = '';
+        if (e.genome.genes.leadPrediction >= 0.62) traits += '🎯';
+        if (e.genome.genes.vitality >= 0.65) traits += '🛡';
+        if (e.genome.genes.moveSpeed >= 0.68) traits += '⚡';
+        this.worldHpBars.push({
+          x: e.x,
+          y: 2.38 * e.genome.scaleMultiplier,
+          z: e.z,
+          hp: Math.max(0, e.hp),
+          maxHp: e.maxHp,
+          isElite: e.genome.isElite,
+          isBonusAlpha: e.isBonusAlpha,
+          isTandem: this.tandemTargetId === e.id && this.tandemTimer > 0,
+          isLocked: this.autoAimTargetId === e.id,
+          windupProgress:
+            e.windupTimer > 0 ? Math.min(1, 1 - e.windupTimer / Math.max(0.05, e.windupDuration)) : 0,
+          traits,
+        });
+      }
+    }
+
     // Update instanced bullet arrays
     this.renderEnemyBullets.length = 0;
     for (const b of this.enemyBullets) {
@@ -2281,7 +2725,7 @@ export class EvoArenaGame {
         vz: b.vz,
         color: b.color,
         scale: b.isFocused ? 1.35 : 1.0,
-        shape: 'needle',
+        shape: b.shape ?? 'needle',
       });
     }
 
@@ -2293,6 +2737,9 @@ export class EvoArenaGame {
     this.sceneManager.updateParticles(this.renderParticles);
     this.sceneManager.updateTelegraphs(this.renderTelegraphs);
     this.sceneManager.updateEliteCrowns(this.renderCrowns, this.timeSec);
+    this.sceneManager.updateSummonPortals(this.renderPortals, this.timeSec);
+    this.sceneManager.updateSniperLasers(this.renderSniperLasers);
+    this.sceneManager.updateVitalityOrbs(this.renderVitalityOrbs, this.timeSec);
   }
 
   private loop = (ts: number): void => {
@@ -2306,12 +2753,32 @@ export class EvoArenaGame {
       if (this.toastTimer <= 0) this.toastMessage = null;
     }
 
+    if (this.input.consumeGrimoireToggle()) {
+      this.grimoireCallbacks.onToggle?.();
+    }
+
+    if (this.input.consumeEscape()) {
+      if (this.grimoireCallbacks.isOpen?.()) {
+        this.grimoireCallbacks.onClose?.();
+      } else {
+        this.togglePause();
+      }
+    }
+
     if (this.input.consumePause()) {
       this.togglePause();
     }
 
+    if (this.phase === 'playing' || this.phase === 'boss_warning' || this.phase === 'paused') {
+      if (this.input.consumeAutoFireToggle()) {
+        this.toggleAutoFire();
+      }
+      if (this.input.consumeAutoAimToggle()) {
+        this.toggleAutoAim();
+      }
+    }
+
     if (this.phase === 'title') {
-      // Gentle living diorama rotation on title screen
       this.playerModel?.update(rawDt, this.timeSec, false);
       this.companionModel?.update(rawDt, this.timeSec, false);
       for (const e of this.enemies) {
@@ -2321,12 +2788,19 @@ export class EvoArenaGame {
       this.sceneManager.focusOuterRing.visible = false;
       this.sceneManager.grazeRingMesh.visible = false;
       this.sceneManager.companionAuraRing.visible = false;
+      this.sceneManager.autoAimReticleMesh.visible = false;
+      this.sceneManager.witchBeamGroup.visible = false;
+      this.sceneManager.playerInvulnDome.visible = false;
       this.sceneManager.render(rawDt, this.timeSec, false, false);
       return;
     }
 
     this.sceneManager.grazeRingMesh.visible = this.phase === 'playing';
     this.sceneManager.companionAuraRing.visible = this.phase === 'playing' || this.phase === 'boss_warning';
+    if (this.phase !== 'playing') {
+      this.sceneManager.witchBeamGroup.visible = false;
+      this.sceneManager.autoAimReticleMesh.visible = false;
+    }
 
     if (this.phase === 'boss_warning') {
       this.bossWarningTimer -= rawDt;
@@ -2419,6 +2893,7 @@ export class EvoArenaGame {
 
   private emitSnapshot(): void {
     const aliveEnemies = this.enemies.filter((e) => e.alive);
+    const queuedCount = this.pendingSubWaves.reduce((acc, w) => acc + w.length, 0);
     const bossEnt = aliveEnemies.find((e) => e.isBoss);
     const bossG = bossEnt ? (bossEnt.genome as BossGenome) : null;
     const combo = getComboTier(this.comboPoints);
@@ -2436,6 +2911,9 @@ export class EvoArenaGame {
       null;
     const tandemEnt = this.tandemTargetId
       ? aliveEnemies.find((e) => e.id === this.tandemTargetId)
+      : null;
+    const autoAimEnt = this.autoAimTargetId
+      ? aliveEnemies.find((e) => e.id === this.autoAimTargetId)
       : null;
 
     this.onSnapshot({
@@ -2460,9 +2938,12 @@ export class EvoArenaGame {
       score: Math.round(this.score),
       bestScore: this.chronicle.bestScore,
       kills: this.kills,
-      enemiesRemaining: aliveEnemies.length,
+      enemiesRemaining: aliveEnemies.length + queuedCount,
       enemiesTotal: this.waveTotalEnemies,
+      waveSubIndex: this.waveSubIndex,
       autoFire: this.autoFire,
+      autoAim: this.autoAim,
+      autoAimTargetName: autoAimEnt ? autoAimEnt.genome.archetypeName : null,
       muted: this.audio.muted,
       bgmEnabled: this.audio.bgmEnabled,
       dashCooldownRatio: Math.max(0, Math.min(1, this.dashCooldownTimer / Math.max(0.1, this.stats.dashCooldown))),

@@ -84,72 +84,92 @@ export class AlchemyAudio {
       if (this.muted || !this.bgmEnabled || !this.ctx || this.ctx.state !== 'running') return;
       const notes = this.bossIntensity ? scaleBoss : scaleNormal;
       const note = notes[this.bgmStep % notes.length];
-      this.tone(note, note * 0.995, this.bossIntensity ? 0.22 : 0.34, 'triangle', 0.055);
+      this.tone(note, note * 0.992, this.bossIntensity ? 0.24 : 0.36, 'triangle', 0.06);
       if (this.bgmStep % 2 === 0) {
-        this.tone(note * 0.5, note * 0.5, 0.36, 'sine', 0.075);
+        this.tone(note * 0.5, note * 0.495, 0.4, 'sine', 0.09);
+      }
+      if (this.bgmStep % 4 === 0) {
+        this.tone(92, 42, 0.14, 'sine', 0.065);
       }
       if (this.bossIntensity && this.bgmStep % 4 === 2) {
-        this.tone(note * 2, note * 1.98, 0.16, 'sawtooth', 0.025);
+        this.tone(note * 2, note * 1.98, 0.16, 'sawtooth', 0.028);
       }
       this.bgmStep += 1;
-    }, 280);
+    }, 260);
   }
 
   playShoot(hero: 'knight' | 'witch'): void {
-    if (hero === 'knight') this.tone(280, 120, 0.075, 'sawtooth', 0.07);
-    else this.tone(660, 420, 0.06, 'sine', 0.065);
+    if (hero === 'knight') {
+      this.tone(300, 108, 0.09, 'sawtooth', 0.075);
+      this.tone(620, 260, 0.055, 'triangle', 0.04);
+    } else {
+      this.tone(720, 480, 0.065, 'sine', 0.062);
+      this.tone(1080, 820, 0.04, 'triangle', 0.032);
+    }
+  }
+
+  playLaserTick(): void {
+    this.tone(860, 620, 0.055, 'sawtooth', 0.038);
+    this.tone(1320, 980, 0.045, 'sine', 0.035);
+  }
+
+  playSummon(): void {
+    this.tone(165, 330, 0.28, 'triangle', 0.075);
+    this.tone(246, 440, 0.22, 'sine', 0.05);
   }
 
   playHit(): void {
-    this.tone(190, 95, 0.05, 'square', 0.045);
+    this.tone(190, 95, 0.05, 'square', 0.048);
   }
 
   playCrit(): void {
-    this.tone(740, 1180, 0.09, 'triangle', 0.12);
+    this.tone(760, 1220, 0.095, 'triangle', 0.13);
   }
 
   playOvercrit(): void {
-    this.tone(520, 1320, 0.16, 'sawtooth', 0.14);
-    this.tone(880, 1760, 0.14, 'triangle', 0.11);
+    this.tone(540, 1380, 0.17, 'sawtooth', 0.15);
+    this.tone(880, 1760, 0.15, 'triangle', 0.12);
   }
 
   playGraze(comboMult: number): void {
-    const base = 600 + Math.min(500, (comboMult - 1) * 140);
-    this.tone(base, base * 1.25, 0.055, 'sine', 0.08);
+    const base = 620 + Math.min(520, (comboMult - 1) * 145);
+    this.tone(base, base * 1.25, 0.055, 'sine', 0.085);
   }
 
   playDash(): void {
-    this.tone(320, 110, 0.14, 'sawtooth', 0.11);
+    this.tone(360, 105, 0.14, 'sawtooth', 0.12);
   }
 
   playDeflect(): void {
-    this.tone(920, 1480, 0.1, 'triangle', 0.14);
+    this.tone(940, 1540, 0.11, 'triangle', 0.15);
   }
 
   playBomb(): void {
-    this.tone(180, 38, 0.55, 'sawtooth', 0.28);
-    this.tone(640, 120, 0.42, 'triangle', 0.2);
+    this.tone(110, 32, 0.65, 'sine', 0.34);
+    this.tone(220, 44, 0.55, 'sawtooth', 0.24);
+    this.tone(720, 140, 0.44, 'triangle', 0.18);
   }
 
   playPlayerHurt(): void {
-    this.tone(210, 65, 0.28, 'sawtooth', 0.24);
+    this.tone(210, 58, 0.3, 'sawtooth', 0.25);
   }
 
   playEnemyDie(): void {
-    this.tone(260, 72, 0.16, 'triangle', 0.13);
+    this.tone(260, 68, 0.17, 'triangle', 0.14);
   }
 
   playPillarHit(broken: boolean): void {
     if (broken) {
-      this.tone(140, 36, 0.42, 'sawtooth', 0.24);
+      this.tone(120, 32, 0.48, 'sawtooth', 0.26);
+      this.tone(82, 28, 0.5, 'sine', 0.24);
     } else {
       this.tone(220, 90, 0.12, 'square', 0.11);
     }
   }
 
   playBossWarning(): void {
-    this.tone(196, 130.8, 0.42, 'sawtooth', 0.22);
-    window.setTimeout(() => this.tone(196, 110, 0.5, 'sawtooth', 0.22), 260);
+    this.tone(196, 130.8, 0.42, 'sawtooth', 0.24);
+    window.setTimeout(() => this.tone(196, 110, 0.52, 'sawtooth', 0.24), 260);
   }
 
   playEvolution(): void {
@@ -187,7 +207,7 @@ export class AlchemyAudio {
   }
 
   playTandemMark(): void {
-    this.tone(880, 1174, 0.12, 'sine', 0.11);
+    this.tone(880, 1174, 0.12, 'sine', 0.12);
   }
 
   dispose(): void {

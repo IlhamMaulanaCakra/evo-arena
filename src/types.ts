@@ -17,7 +17,14 @@ export type ModelKey =
   | 'column_broken'
   | 'candelabrum'
   | 'book'
-  | 'chest_gold';
+  | 'chest_gold'
+  | 'wall_arched'
+  | 'banner_red'
+  | 'weapon_crossbow'
+  | 'weapon_staff'
+  | 'weapon_blade'
+  | 'weapon_axe'
+  | 'weapon_shield';
 
 export type GamePhase =
   | 'title'
@@ -267,6 +274,20 @@ export interface RunRecord {
   killerSpecies?: string;
 }
 
+export interface WorldHpBarView {
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  isElite: boolean;
+  isBonusAlpha: boolean;
+  isTandem: boolean;
+  isLocked: boolean;
+  windupProgress: number; // 0..1
+  traits: string;
+}
+
 export interface UISnapshot {
   phase: GamePhase;
   hero: HeroId;
@@ -291,7 +312,10 @@ export interface UISnapshot {
   kills: number;
   enemiesRemaining: number;
   enemiesTotal: number;
+  waveSubIndex?: number;
   autoFire: boolean;
+  autoAim: boolean;
+  autoAimTargetName: string | null;
   muted: boolean;
   bgmEnabled: boolean;
   dashCooldownRatio: number; // 0 ready, 1 cooling

@@ -17,6 +17,9 @@ export interface EnemySteeringInput {
   lungeCooldown: number;
   lungeDirX: number;
   lungeDirZ: number;
+  selfId?: string;
+  neighbors?: ReadonlyArray<{ id: string; x: number; z: number; radius: number }>;
+  windupSlow?: boolean;
 }
 
 export interface EnemySteeringOutput {
@@ -123,7 +126,7 @@ export function stepEnemyAI(input: EnemySteeringInput): EnemySteeringOutput {
   }
 
   const desiredOrbit = 3.6 + g.orbitRadius * 8.4 - (input.playerNearPillar ? 1.8 : 0);
-  const speed = 2.4 + g.moveSpeed * 4.9;
+  const speed = (2.4 + g.moveSpeed * 4.9) * (input.windupSlow ? 0.42 : 1.0);
 
   // Radial approach/retreat + tangential strafe based on strafeBias gene
   let radial = 0;
@@ -139,7 +142,7 @@ export function stepEnemyAI(input: EnemySteeringInput): EnemySteeringOutput {
 
   // Bullet dodge reflex gene
   let dodged = false;
-  if (g.dodgeReflex > 0.15) {
+  if (g.dodgeReflex > 0.15 && !input.windupSlow) {
     for (let i = 0; i < Math.min(28, input.playerBullets.length); i++) {
       const b = input.playerBullets[i];
       const bdx = input.x - b.x;
@@ -161,9 +164,27 @@ export function stepEnemyAI(input: EnemySteeringInput): EnemySteeringOutput {
     }
   }
 
+  // Smooth enemy-to-enemy separation force to avoid stacking/clipping
+  if (input.neighbors && input.neighbors.length > 0) {
+    for (const n of input.neighbors) {
+      if (input.selfId && n.id === input.selfId) continue;
+      const sdx = input.x - n.x;
+      const sdz = input.z - n.z;
+      const sdist = Math.hypot(sdx, sdz);
+      const minSep = (input.radius + n.radius) * 1.5;
+      if (sdist < minSep) {
+        const nx = sdist > 0.001 ? sdx / sdist : 1;
+        const nz = sdist > 0.001 ? sdz / sdist : 0;
+        const push = (minSep - sdist) * 8.5;
+        vx += nx * push;
+        vz += nz * push;
+      }
+    }
+  }
+
   // Clamp velocity magnitude
   const vlen = Math.hypot(vx, vz);
-  const maxV = speed * 1.45;
+  const maxV = Math.max(speed * 1.45, 5.2);
   if (vlen > maxV) {
     vx = (vx / vlen) * maxV;
     vz = (vz / vlen) * maxV;

@@ -37,6 +37,22 @@ export interface TelegraphData {
   progress: number; // 0..1
 }
 
+export interface SummonPortalData {
+  x: number;
+  z: number;
+  color: number;
+  progress: number; // 0..1
+}
+
+export interface SniperLaserData {
+  x: number;
+  z: number;
+  angle: number;
+  length: number;
+  progress: number; // 0..1
+  color: number;
+}
+
 export class SceneManager {
   public readonly scene = new THREE.Scene();
   public readonly camera: THREE.PerspectiveCamera;
@@ -51,26 +67,43 @@ export class SceneManager {
   private resizeObserver: ResizeObserver | null = null;
   private container: HTMLElement;
 
-  // InstancedMesh pools (zero per-frame allocations)
-  private enemyOrbs!: THREE.InstancedMesh;
-  private enemyNeedles!: THREE.InstancedMesh;
-  private enemyCrescents!: THREE.InstancedMesh;
+  // Dual-layer InstancedMesh danmaku pools (crisp white core + neon additive halo!)
+  private enemyOrbsCore!: THREE.InstancedMesh;
+  private enemyOrbsHalo!: THREE.InstancedMesh;
+  private enemyNeedlesCore!: THREE.InstancedMesh;
+  private enemyNeedlesHalo!: THREE.InstancedMesh;
+  private enemyCrescentsCore!: THREE.InstancedMesh;
+  private enemyCrescentsHalo!: THREE.InstancedMesh;
+
   private playerBolts!: THREE.InstancedMesh;
+  private playerCrescents!: THREE.InstancedMesh;
   private companionBolts!: THREE.InstancedMesh;
   private shadowRings!: THREE.InstancedMesh;
   private particleMesh!: THREE.InstancedMesh;
 
-  // Persistent visual indicator rings & crowns
+  // Persistent visual indicators & signature VFX
   public readonly focusCoreMesh: THREE.Mesh;
   public readonly focusOuterRing: THREE.Mesh;
   public readonly grazeRingMesh: THREE.Mesh;
   public readonly tandemRingMesh: THREE.Mesh;
   public readonly bossSpellRing: THREE.Mesh;
   public readonly companionAuraRing: THREE.Mesh;
-  private telegraphPool: THREE.Mesh[] = [];
-  private crownPool: THREE.Mesh[] = [];
+  public readonly playerInvulnDome: THREE.Mesh;
+  public readonly autoAimReticleMesh: THREE.Group;
+  public readonly witchBeamGroup: THREE.Group;
+  public readonly knightSlashMesh: THREE.Mesh;
+  public readonly shockwaveDomeMesh: THREE.Mesh;
+  public readonly shockwaveRingMesh: THREE.Mesh;
 
-  // Reusable scratch objects to keep render loop allocation-free
+  // Pre-allocated zero-GC pools
+  private circleTelegraphPool: THREE.Mesh[] = [];
+  private laneTelegraphPool: THREE.Mesh[] = [];
+  private crownPool: THREE.Mesh[] = [];
+  private summonPortalPool: THREE.Mesh[] = [];
+  private sniperLaserPool: THREE.Mesh[] = [];
+  private vitalityOrbPool: THREE.Mesh[] = [];
+
+  // Reusable scratch objects
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
   private raycaster = new THREE.Raycaster();
@@ -78,13 +111,13 @@ export class SceneManager {
   private rayHit = new THREE.Vector3();
 
   private shakePower = 0;
-  private baseCamPos = new THREE.Vector3(0, 23.2, 18.8);
-  private baseCamTarget = new THREE.Vector3(0, 0, 1.35);
+  private baseCamPos = new THREE.Vector3(0, 22.0, 18.0);
+  private baseCamTarget = new THREE.Vector3(0, 0, 0.8);
 
   constructor(container: HTMLElement) {
     this.container = container;
-    this.scene.background = new THREE.Color(0x0b0814);
-    this.scene.fog = new THREE.FogExp2(0x110b22, 0.017);
+    this.scene.background = new THREE.Color(0x090612);
+    this.scene.fog = new THREE.FogExp2(0x110b22, 0.015);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -100,7 +133,7 @@ export class SceneManager {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.18;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -108,18 +141,18 @@ export class SceneManager {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // Three-point dark alchemy lighting
-    const hemi = new THREE.HemisphereLight(0xa389d4, 0x1d132e, 0.92);
+    // Three-point dark alchemy lighting tuned for stylized KayKit colors
+    const hemi = new THREE.HemisphereLight(0xbfa6ea, 0x221636, 0.98);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.65);
-    keyLight.position.set(11, 24, 14);
+    const keyLight = new THREE.DirectionalLight(0xfff2de, 1.72);
+    keyLight.position.set(11, 25, 15);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
     keyLight.shadow.camera.near = 4;
-    keyLight.shadow.camera.far = 55;
-    const d = 19;
+    keyLight.shadow.camera.far = 58;
+    const d = 20;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -127,17 +160,17 @@ export class SceneManager {
     keyLight.shadow.bias = -0.0008;
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x5ce1e6, 0.65);
+    const rimLight = new THREE.DirectionalLight(0x5ce1e6, 0.72);
     rimLight.position.set(-14, 10, -14);
     this.scene.add(rimLight);
 
     this.scene.add(this.entitiesGroup);
 
-    // Setup optional subtle bloom post-processing with safe fallback
+    // Optional subtle bloom post-processing with safe fallback
     try {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.36, 0.35, 0.82);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.34, 0.32, 0.84);
       this.composer.addPass(this.bloomPass);
     } catch (err) {
       console.warn('[EvoArena] Post-processing fallback to direct render:', err);
@@ -157,11 +190,11 @@ export class SceneManager {
     this.scene.add(this.focusCoreMesh);
 
     this.focusOuterRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.72, 24),
+      new THREE.RingGeometry(0.62, 0.74, 24),
       new THREE.MeshBasicMaterial({
         color: 0x5ce1e6,
         transparent: true,
-        opacity: 0.75,
+        opacity: 0.78,
         side: THREE.DoubleSide,
       })
     );
@@ -169,6 +202,122 @@ export class SceneManager {
     this.focusOuterRing.position.y = 0.08;
     this.focusOuterRing.visible = false;
     this.scene.add(this.focusOuterRing);
+
+    // Translucent Invulnerability Shield Bubble (replaces blinding solid-white flash!)
+    this.playerInvulnDome = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.18, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0x5ce1e6,
+        transparent: true,
+        opacity: 0.28,
+        wireframe: false,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.playerInvulnDome.visible = false;
+    this.scene.add(this.playerInvulnDome);
+
+    // Auto-Aim Target Lock Reticle under locked enemy
+    this.autoAimReticleMesh = new THREE.Group();
+    const lockOuter = new THREE.Mesh(
+      new THREE.RingGeometry(0.86, 1.0, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0x5ce1e6,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+      })
+    );
+    lockOuter.rotation.x = -Math.PI / 2;
+    const lockInner = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 0.7, 4),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      })
+    );
+    lockInner.rotation.x = -Math.PI / 2;
+    this.autoAimReticleMesh.add(lockOuter, lockInner);
+    this.autoAimReticleMesh.position.y = 0.09;
+    this.autoAimReticleMesh.visible = false;
+    this.scene.add(this.autoAimReticleMesh);
+
+    // Witch Focus 3D Piercing Starlight Laser Beam (oriented along +Z in local space)
+    this.witchBeamGroup = new THREE.Group();
+    const beamCoreGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 10);
+    beamCoreGeo.rotateX(Math.PI / 2);
+    beamCoreGeo.translate(0, 0, 0.5);
+    const beamCore = new THREE.Mesh(
+      beamCoreGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff })
+    );
+    const beamHaloGeo = new THREE.CylinderGeometry(0.32, 0.32, 1, 10);
+    beamHaloGeo.rotateX(Math.PI / 2);
+    beamHaloGeo.translate(0, 0, 0.5);
+    const beamHalo = new THREE.Mesh(
+      beamHaloGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x00f5ff,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.witchBeamGroup.add(beamCore, beamHalo);
+    this.witchBeamGroup.visible = false;
+    this.scene.add(this.witchBeamGroup);
+
+    // Knight 3D Crescent Slash wave
+    const slashGeo = new THREE.RingGeometry(0.72, 1.92, 18, 1, -0.95, 1.9);
+    slashGeo.rotateX(-Math.PI / 2);
+    this.knightSlashMesh = new THREE.Mesh(
+      slashGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x7ef6ff,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.knightSlashMesh.visible = false;
+    this.scene.add(this.knightSlashMesh);
+
+    // Expanding 3D Shockwave Dome on Spell Bomb (C / Right-Click)
+    this.shockwaveDomeMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.35,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.shockwaveDomeMesh.visible = false;
+    this.scene.add(this.shockwaveDomeMesh);
+
+    this.shockwaveRingMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.84, 1.0, 40),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe066,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.shockwaveRingMesh.rotation.x = -Math.PI / 2;
+    this.shockwaveRingMesh.position.y = 0.12;
+    this.shockwaveRingMesh.visible = false;
+    this.scene.add(this.shockwaveRingMesh);
 
     this.grazeRingMesh = new THREE.Mesh(
       new THREE.RingGeometry(1.36, 1.44, 32),
@@ -197,7 +346,7 @@ export class SceneManager {
     this.scene.add(this.companionAuraRing);
 
     this.tandemRingMesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1.22, 6),
+      new THREE.RingGeometry(0.95, 1.24, 6),
       new THREE.MeshBasicMaterial({
         color: 0xffd166,
         transparent: true,
@@ -206,7 +355,7 @@ export class SceneManager {
       })
     );
     this.tandemRingMesh.rotation.x = -Math.PI / 2;
-    this.tandemRingMesh.position.y = 0.09;
+    this.tandemRingMesh.position.y = 0.1;
     this.tandemRingMesh.visible = false;
     this.scene.add(this.tandemRingMesh);
 
@@ -224,20 +373,42 @@ export class SceneManager {
     this.bossSpellRing.visible = false;
     this.scene.add(this.bossSpellRing);
 
-    // Pre-allocate ground telegraph meshes
-    for (let i = 0; i < 8; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xff2a55,
-        transparent: true,
-        opacity: 0.45,
-        side: THREE.DoubleSide,
-      });
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
-      m.rotation.x = -Math.PI / 2;
+    // Zero-GC reusable Circle telegraph pool
+    const cGeo = new THREE.RingGeometry(0.72, 1.0, 28);
+    cGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(
+        cGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff2855,
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide,
+        })
+      );
       m.position.y = 0.06;
       m.visible = false;
       this.scene.add(m);
-      this.telegraphPool.push(m);
+      this.circleTelegraphPool.push(m);
+    }
+
+    // Zero-GC reusable Lane telegraph pool
+    const lGeo = new THREE.PlaneGeometry(1, 1);
+    lGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(
+        lGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff2855,
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide,
+        })
+      );
+      m.position.y = 0.06;
+      m.visible = false;
+      this.scene.add(m);
+      this.laneTelegraphPool.push(m);
     }
 
     // Pre-allocate Elite golden alpha crowns
@@ -251,81 +422,170 @@ export class SceneManager {
       this.crownPool.push(c);
     }
 
+    // Summoning portal pool (12 glowing rune portals for staggered enemy spawns)
+    const portalGeo = new THREE.RingGeometry(0.5, 1.15, 6);
+    portalGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(
+        portalGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xc77dff,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      m.position.y = 0.08;
+      m.visible = false;
+      this.scene.add(m);
+      this.summonPortalPool.push(m);
+    }
+
+    // High-leadPrediction sniper laser telegraph pool (10 lines)
+    const laserGeo = new THREE.PlaneGeometry(0.11, 1);
+    laserGeo.rotateX(-Math.PI / 2);
+    laserGeo.translate(0, 0, 0.5);
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(
+        laserGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff3b6b,
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      m.position.y = PLAY_Y;
+      m.visible = false;
+      this.scene.add(m);
+      this.sniperLaserPool.push(m);
+    }
+
+    // High-vitality orbiting crystal shield pool (24 shards)
+    const shardGeo = new THREE.OctahedronGeometry(0.2, 0);
+    const shardMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+    for (let i = 0; i < 24; i++) {
+      const s = new THREE.Mesh(shardGeo, shardMat);
+      s.visible = false;
+      this.scene.add(s);
+      this.vitalityOrbPool.push(s);
+    }
+
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
   }
 
   private initPools(): void {
-    const orbGeo = new THREE.SphereGeometry(0.3, 10, 10);
-    const orbMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.enemyOrbs = new THREE.InstancedMesh(orbGeo, orbMat, 480);
-    this.enemyOrbs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.enemyOrbs.frustumCulled = false;
-
-    const needleGeo = new THREE.ConeGeometry(0.16, 0.78, 6);
-    needleGeo.rotateX(Math.PI / 2);
-    const needleMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.enemyNeedles = new THREE.InstancedMesh(needleGeo, needleMat, 320);
-    this.enemyNeedles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.enemyNeedles.frustumCulled = false;
-
-    const crescentGeo = new THREE.TorusGeometry(0.28, 0.09, 6, 10, Math.PI * 1.2);
-    crescentGeo.rotateX(Math.PI / 2);
-    const crescentMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.enemyCrescents = new THREE.InstancedMesh(crescentGeo, crescentMat, 220);
-    this.enemyCrescents.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.enemyCrescents.frustumCulled = false;
-
-    const pBoltGeo = new THREE.ConeGeometry(0.17, 0.75, 6);
-    pBoltGeo.rotateX(Math.PI / 2);
-    const pBoltMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.playerBolts = new THREE.InstancedMesh(pBoltGeo, pBoltMat, 200);
-    this.playerBolts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.playerBolts.frustumCulled = false;
-
-    const cBoltGeo = new THREE.SphereGeometry(0.2, 8, 8);
-    const cBoltMat = new THREE.MeshBasicMaterial({
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const haloMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    this.companionBolts = new THREE.InstancedMesh(cBoltGeo, cBoltMat, 140);
+
+    // Enemy Orbs (dual-layer)
+    this.enemyOrbsCore = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 8, 8), coreMat, 480);
+    this.enemyOrbsHalo = new THREE.InstancedMesh(new THREE.SphereGeometry(0.32, 10, 10), haloMat.clone(), 480);
+    this.enemyOrbsCore.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyOrbsHalo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyOrbsCore.frustumCulled = false;
+    this.enemyOrbsHalo.frustumCulled = false;
+
+    // Enemy Needles (dual-layer)
+    const nCoreGeo = new THREE.ConeGeometry(0.09, 0.56, 6);
+    nCoreGeo.rotateX(Math.PI / 2);
+    const nHaloGeo = new THREE.ConeGeometry(0.19, 0.88, 6);
+    nHaloGeo.rotateX(Math.PI / 2);
+    this.enemyNeedlesCore = new THREE.InstancedMesh(nCoreGeo, coreMat, 320);
+    this.enemyNeedlesHalo = new THREE.InstancedMesh(nHaloGeo, haloMat.clone(), 320);
+    this.enemyNeedlesCore.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyNeedlesHalo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyNeedlesCore.frustumCulled = false;
+    this.enemyNeedlesHalo.frustumCulled = false;
+
+    // Enemy Crescents (dual-layer)
+    const cCoreGeo = new THREE.TorusGeometry(0.28, 0.045, 5, 10, Math.PI * 1.18);
+    cCoreGeo.rotateX(Math.PI / 2);
+    const cHaloGeo = new THREE.TorusGeometry(0.28, 0.11, 6, 10, Math.PI * 1.24);
+    cHaloGeo.rotateX(Math.PI / 2);
+    this.enemyCrescentsCore = new THREE.InstancedMesh(cCoreGeo, coreMat, 220);
+    this.enemyCrescentsHalo = new THREE.InstancedMesh(cHaloGeo, haloMat.clone(), 220);
+    this.enemyCrescentsCore.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyCrescentsHalo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.enemyCrescentsCore.frustumCulled = false;
+    this.enemyCrescentsHalo.frustumCulled = false;
+
+    // Player Spears/Bolts (Witch) & Wide Crescents (Knight)
+    const pBoltGeo = new THREE.ConeGeometry(0.16, 0.82, 6);
+    pBoltGeo.rotateX(Math.PI / 2);
+    this.playerBolts = new THREE.InstancedMesh(pBoltGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 200);
+    this.playerBolts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.playerBolts.frustumCulled = false;
+
+    const pCresGeo = new THREE.TorusGeometry(0.32, 0.095, 6, 12, Math.PI * 1.15);
+    pCresGeo.rotateX(Math.PI / 2);
+    this.playerCrescents = new THREE.InstancedMesh(pCresGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 160);
+    this.playerCrescents.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.playerCrescents.frustumCulled = false;
+
+    // Companion bolts
+    const cBoltGeo = new THREE.SphereGeometry(0.19, 8, 8);
+    this.companionBolts = new THREE.InstancedMesh(
+      cBoltGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 }),
+      140
+    );
     this.companionBolts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.companionBolts.frustumCulled = false;
 
     const shadowGeo = new THREE.RingGeometry(0.18, 0.34, 12);
     shadowGeo.rotateX(-Math.PI / 2);
-    const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x050208,
-      transparent: true,
-      opacity: 0.52,
-      side: THREE.DoubleSide,
-    });
-    this.shadowRings = new THREE.InstancedMesh(shadowGeo, shadowMat, 650);
+    this.shadowRings = new THREE.InstancedMesh(
+      shadowGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x050208,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+      }),
+      650
+    );
     this.shadowRings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.shadowRings.frustumCulled = false;
 
     const partGeo = new THREE.OctahedronGeometry(0.18, 0);
-    const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, 480);
+    this.particleMesh = new THREE.InstancedMesh(partGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 480);
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.particleMesh.frustumCulled = false;
 
     this.scene.add(
-      this.enemyOrbs,
-      this.enemyNeedles,
-      this.enemyCrescents,
+      this.enemyOrbsHalo,
+      this.enemyOrbsCore,
+      this.enemyNeedlesHalo,
+      this.enemyNeedlesCore,
+      this.enemyCrescentsHalo,
+      this.enemyCrescentsCore,
       this.playerBolts,
+      this.playerCrescents,
       this.companionBolts,
       this.shadowRings,
       this.particleMesh
     );
 
-    // Zero-init counts
-    this.enemyOrbs.count = 0;
-    this.enemyNeedles.count = 0;
-    this.enemyCrescents.count = 0;
+    this.enemyOrbsCore.count = 0;
+    this.enemyOrbsHalo.count = 0;
+    this.enemyNeedlesCore.count = 0;
+    this.enemyNeedlesHalo.count = 0;
+    this.enemyCrescentsCore.count = 0;
+    this.enemyCrescentsHalo.count = 0;
     this.playerBolts.count = 0;
+    this.playerCrescents.count = 0;
     this.companionBolts.count = 0;
     this.shadowRings.count = 0;
     this.particleMesh.count = 0;
@@ -381,16 +641,19 @@ export class SceneManager {
       this.tmpColor.setHex(b.color);
 
       if (b.shape === 'needle' && needleI < 320) {
-        this.enemyNeedles.setMatrixAt(needleI, this.dummy.matrix);
-        this.enemyNeedles.setColorAt(needleI, this.tmpColor);
+        this.enemyNeedlesCore.setMatrixAt(needleI, this.dummy.matrix);
+        this.enemyNeedlesHalo.setMatrixAt(needleI, this.dummy.matrix);
+        this.enemyNeedlesHalo.setColorAt(needleI, this.tmpColor);
         needleI++;
       } else if (b.shape === 'crescent' && cresI < 220) {
-        this.enemyCrescents.setMatrixAt(cresI, this.dummy.matrix);
-        this.enemyCrescents.setColorAt(cresI, this.tmpColor);
+        this.enemyCrescentsCore.setMatrixAt(cresI, this.dummy.matrix);
+        this.enemyCrescentsHalo.setMatrixAt(cresI, this.dummy.matrix);
+        this.enemyCrescentsHalo.setColorAt(cresI, this.tmpColor);
         cresI++;
       } else if (orbI < 480) {
-        this.enemyOrbs.setMatrixAt(orbI, this.dummy.matrix);
-        this.enemyOrbs.setColorAt(orbI, this.tmpColor);
+        this.enemyOrbsCore.setMatrixAt(orbI, this.dummy.matrix);
+        this.enemyOrbsHalo.setMatrixAt(orbI, this.dummy.matrix);
+        this.enemyOrbsHalo.setColorAt(orbI, this.tmpColor);
         orbI++;
       }
 
@@ -404,36 +667,52 @@ export class SceneManager {
       }
     }
 
-    this.enemyOrbs.count = orbI;
-    this.enemyOrbs.instanceMatrix.needsUpdate = true;
-    if (this.enemyOrbs.instanceColor) this.enemyOrbs.instanceColor.needsUpdate = true;
+    this.enemyOrbsCore.count = orbI;
+    this.enemyOrbsHalo.count = orbI;
+    this.enemyOrbsCore.instanceMatrix.needsUpdate = true;
+    this.enemyOrbsHalo.instanceMatrix.needsUpdate = true;
+    if (this.enemyOrbsHalo.instanceColor) this.enemyOrbsHalo.instanceColor.needsUpdate = true;
 
-    this.enemyNeedles.count = needleI;
-    this.enemyNeedles.instanceMatrix.needsUpdate = true;
-    if (this.enemyNeedles.instanceColor) this.enemyNeedles.instanceColor.needsUpdate = true;
+    this.enemyNeedlesCore.count = needleI;
+    this.enemyNeedlesHalo.count = needleI;
+    this.enemyNeedlesCore.instanceMatrix.needsUpdate = true;
+    this.enemyNeedlesHalo.instanceMatrix.needsUpdate = true;
+    if (this.enemyNeedlesHalo.instanceColor) this.enemyNeedlesHalo.instanceColor.needsUpdate = true;
 
-    this.enemyCrescents.count = cresI;
-    this.enemyCrescents.instanceMatrix.needsUpdate = true;
-    if (this.enemyCrescents.instanceColor) this.enemyCrescents.instanceColor.needsUpdate = true;
+    this.enemyCrescentsCore.count = cresI;
+    this.enemyCrescentsHalo.count = cresI;
+    this.enemyCrescentsCore.instanceMatrix.needsUpdate = true;
+    this.enemyCrescentsHalo.instanceMatrix.needsUpdate = true;
+    if (this.enemyCrescentsHalo.instanceColor) this.enemyCrescentsHalo.instanceColor.needsUpdate = true;
 
     this.shadowRings.count = shadowI;
     this.shadowRings.instanceMatrix.needsUpdate = true;
 
     let pbI = 0;
+    let pcI = 0;
     for (const b of playerList) {
-      if (pbI >= 200) break;
       this.dummy.position.set(b.x, PLAY_Y, b.z);
       this.dummy.rotation.set(0, Math.atan2(b.vx, b.vz), 0);
       this.dummy.scale.setScalar(b.scale);
       this.dummy.updateMatrix();
       this.tmpColor.setHex(b.color);
-      this.playerBolts.setMatrixAt(pbI, this.dummy.matrix);
-      this.playerBolts.setColorAt(pbI, this.tmpColor);
-      pbI++;
+      if (b.shape === 'crescent' && pcI < 160) {
+        this.playerCrescents.setMatrixAt(pcI, this.dummy.matrix);
+        this.playerCrescents.setColorAt(pcI, this.tmpColor);
+        pcI++;
+      } else if (pbI < 200) {
+        this.playerBolts.setMatrixAt(pbI, this.dummy.matrix);
+        this.playerBolts.setColorAt(pbI, this.tmpColor);
+        pbI++;
+      }
     }
     this.playerBolts.count = pbI;
     this.playerBolts.instanceMatrix.needsUpdate = true;
     if (this.playerBolts.instanceColor) this.playerBolts.instanceColor.needsUpdate = true;
+
+    this.playerCrescents.count = pcI;
+    this.playerCrescents.instanceMatrix.needsUpdate = true;
+    if (this.playerCrescents.instanceColor) this.playerCrescents.instanceColor.needsUpdate = true;
 
     let cbI = 0;
     for (const b of companionList) {
@@ -471,40 +750,116 @@ export class SceneManager {
   }
 
   updateTelegraphs(telegraphs: TelegraphData[]): void {
-    for (let i = 0; i < this.telegraphPool.length; i++) {
-      const m = this.telegraphPool[i];
-      const t = telegraphs[i];
-      if (!t) {
+    let cIdx = 0;
+    let lIdx = 0;
+    for (const t of telegraphs) {
+      if (t.kind === 'circle' && cIdx < this.circleTelegraphPool.length) {
+        const m = this.circleTelegraphPool[cIdx++];
+        const r = t.radius ?? 3;
+        m.visible = true;
+        const mat = m.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.28 + t.progress * 0.56;
+        mat.color.setHex(t.progress > 0.78 ? 0xffe066 : 0xff2855);
+        m.position.set(t.x, 0.06, t.z);
+        m.scale.setScalar(r * (0.45 + 0.55 * t.progress));
+      } else if (t.kind === 'lane' && lIdx < this.laneTelegraphPool.length) {
+        const m = this.laneTelegraphPool[lIdx++];
+        const len = t.length ?? 6;
+        const wid = t.width ?? 1.2;
+        const angle = Math.atan2(t.dirX ?? 0, t.dirZ ?? 1);
+        m.visible = true;
+        const mat = m.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.26 + t.progress * 0.56;
+        mat.color.setHex(t.progress > 0.78 ? 0xffe066 : 0xff2855);
+        m.position.set(t.x + (t.dirX ?? 0) * len * 0.5, 0.06, t.z + (t.dirZ ?? 1) * len * 0.5);
+        m.rotation.set(0, angle, 0);
+        m.scale.set(wid, 1, len);
+      }
+    }
+    for (; cIdx < this.circleTelegraphPool.length; cIdx++) {
+      this.circleTelegraphPool[cIdx].visible = false;
+    }
+    for (; lIdx < this.laneTelegraphPool.length; lIdx++) {
+      this.laneTelegraphPool[lIdx].visible = false;
+    }
+  }
+
+  updateSummonPortals(portals: SummonPortalData[], timeSec: number): void {
+    for (let i = 0; i < this.summonPortalPool.length; i++) {
+      const m = this.summonPortalPool[i];
+      const p = portals[i];
+      if (!p) {
         m.visible = false;
         continue;
       }
       m.visible = true;
       const mat = m.material as THREE.MeshBasicMaterial;
-      mat.opacity = 0.25 + t.progress * 0.55;
-      mat.color.setHex(t.progress > 0.78 ? 0xffe066 : 0xff2855);
-
-      if (t.kind === 'circle') {
-        const r = t.radius ?? 3;
-        m.geometry.dispose();
-        m.geometry = new THREE.RingGeometry(r * (0.25 + 0.72 * t.progress), r, 28);
-        m.position.set(t.x, 0.06, t.z);
-        m.rotation.set(-Math.PI / 2, 0, 0);
-        m.scale.setScalar(1);
-      } else {
-        const len = t.length ?? 6;
-        const wid = t.width ?? 1.2;
-        m.geometry.dispose();
-        m.geometry = new THREE.PlaneGeometry(wid, len);
-        const angle = Math.atan2(t.dirX ?? 0, t.dirZ ?? 1);
-        m.position.set(
-          t.x + (t.dirX ?? 0) * len * 0.5,
-          0.06,
-          t.z + (t.dirZ ?? 1) * len * 0.5
-        );
-        m.rotation.set(-Math.PI / 2, 0, -angle);
-        m.scale.setScalar(1);
-      }
+      mat.color.setHex(p.color);
+      mat.opacity = (1 - Math.abs(p.progress * 2 - 1) * 0.45) * 0.9;
+      m.position.set(p.x, 0.08, p.z);
+      m.rotation.y = timeSec * 4.2 + i;
+      const s = 0.45 + Math.sin(p.progress * Math.PI) * 0.95;
+      m.scale.setScalar(s);
     }
+  }
+
+  updateSniperLasers(lasers: SniperLaserData[]): void {
+    for (let i = 0; i < this.sniperLaserPool.length; i++) {
+      const m = this.sniperLaserPool[i];
+      const l = lasers[i];
+      if (!l) {
+        m.visible = false;
+        continue;
+      }
+      m.visible = true;
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(l.progress > 0.72 ? 0xffe066 : l.color);
+      mat.opacity = 0.25 + l.progress * 0.65;
+      m.position.set(l.x, PLAY_Y + 0.06, l.z);
+      m.rotation.set(0, l.angle, 0);
+      m.scale.set(0.6 + l.progress * 0.8, 1, l.length);
+    }
+  }
+
+  updateVitalityOrbs(positions: Array<{ x: number; y: number; z: number }>, timeSec: number): void {
+    for (let i = 0; i < this.vitalityOrbPool.length; i++) {
+      const s = this.vitalityOrbPool[i];
+      const p = positions[i];
+      if (!p) {
+        s.visible = false;
+        continue;
+      }
+      s.visible = true;
+      s.position.set(p.x, p.y, p.z);
+      s.rotation.set(timeSec * 2.5, timeSec * 3.1 + i, 0);
+    }
+  }
+
+  updateShockwave(
+    data: { x: number; z: number; progress: number; maxRadius: number; color: number } | null
+  ): void {
+    if (!data) {
+      this.shockwaveDomeMesh.visible = false;
+      this.shockwaveRingMesh.visible = false;
+      return;
+    }
+    const easeOut = 1 - Math.pow(1 - data.progress, 3);
+    const r = Math.max(0.2, data.maxRadius * easeOut);
+    const alpha = Math.max(0, 1 - data.progress);
+
+    this.shockwaveDomeMesh.visible = true;
+    this.shockwaveDomeMesh.position.set(data.x, 0.05, data.z);
+    this.shockwaveDomeMesh.scale.set(r, Math.min(4.8, r * 0.45), r);
+    const dMat = this.shockwaveDomeMesh.material as THREE.MeshBasicMaterial;
+    dMat.color.setHex(data.color);
+    dMat.opacity = alpha * 0.42;
+
+    this.shockwaveRingMesh.visible = true;
+    this.shockwaveRingMesh.position.set(data.x, 0.14, data.z);
+    this.shockwaveRingMesh.scale.setScalar(r);
+    const rMat = this.shockwaveRingMesh.material as THREE.MeshBasicMaterial;
+    rMat.color.setHex(data.color);
+    rMat.opacity = alpha * 0.92;
   }
 
   updateEliteCrowns(positions: Array<{ x: number; y: number; z: number }>, timeSec: number): void {
@@ -526,7 +881,6 @@ export class SceneManager {
   }
 
   render(dt: number, timeSec: number, isBossWave: boolean, isEvolution: boolean): void {
-    // Smoothly decay camera screen shake
     if (this.shakePower > 0.001) {
       const ox = (Math.random() * 2 - 1) * this.shakePower * 0.55;
       const oy = (Math.random() * 2 - 1) * this.shakePower * 0.35;
